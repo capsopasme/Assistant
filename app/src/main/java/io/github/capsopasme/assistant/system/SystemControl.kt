@@ -51,6 +51,7 @@ class SystemControl(private val context: Context) {
         SwitchTarget.LOCATION -> context.getSystemService(LocationManager::class.java)?.isLocationEnabled
         SwitchTarget.AUTO_ROTATE -> Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
         SwitchTarget.NFC -> NfcAdapter.getDefaultAdapter(context)?.isEnabled
+        SwitchTarget.VPN -> MineVpn.isOn()
     }
 
     private suspend fun rootGet(cmd: String): String? {
@@ -60,6 +61,8 @@ class SystemControl(private val context: Context) {
 
     suspend fun setSwitch(target: SwitchTarget, wanted: Boolean?): ActionResult {
         if (target == SwitchTarget.FLASHLIGHT) return setTorch(wanted)
+        // MineReality answers with its real state itself, no polling here
+        if (target == SwitchTarget.VPN) return MineVpn.set(context, wanted)
         if (target == SwitchTarget.NFC && NfcAdapter.getDefaultAdapter(context) == null) return ActionResult(false, "这台手机没有 NFC")
 
         val before = state(target)
@@ -99,7 +102,7 @@ class SystemControl(private val context: Context) {
             SwitchTarget.LOCATION -> "cmd location set-location-enabled $on"
             SwitchTarget.AUTO_ROTATE -> "settings put system accelerometer_rotation ${if (on) 1 else 0}"
             SwitchTarget.NFC -> "svc nfc $en"
-            SwitchTarget.FLASHLIGHT -> error("not a root switch")
+            SwitchTarget.FLASHLIGHT, SwitchTarget.VPN -> error("not a root switch")
         }
     }
 
@@ -130,6 +133,7 @@ class SystemControl(private val context: Context) {
             SwitchTarget.DARK_MODE, SwitchTarget.EYE_CARE, SwitchTarget.AUTO_ROTATE -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
             SwitchTarget.DND -> Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)
             SwitchTarget.FLASHLIGHT -> return ActionResult(false, "无法控制手电筒")
+            SwitchTarget.VPN -> return ActionResult(false, "需要 root 权限才能控制 MineReality")
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val opened = runCatching { context.startActivity(page) }.isSuccess
         return ActionResult(false, "没有 root 权限，无法直接${word}${t.label}" + if (opened) "，已打开设置页" else "", leftApp = opened)

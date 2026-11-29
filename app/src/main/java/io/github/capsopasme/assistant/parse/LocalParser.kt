@@ -170,6 +170,10 @@ object LocalParser {
         "定位" to SwitchTarget.LOCATION, "gps" to SwitchTarget.LOCATION,
         "自动旋转" to SwitchTarget.AUTO_ROTATE, "屏幕旋转" to SwitchTarget.AUTO_ROTATE, "自动转屏" to SwitchTarget.AUTO_ROTATE,
         "nfc" to SwitchTarget.NFC,
+        // MineReality VPN ("打开 MineReality" still opens the app). "代理" alone is safe here: the
+        // rest of the sentence must be just the verb
+        "vpn" to SwitchTarget.VPN, "代理" to SwitchTarget.VPN, "梯子" to SwitchTarget.VPN,
+        "科学上网" to SwitchTarget.VPN, "翻墙" to SwitchTarget.VPN, "魔法" to SwitchTarget.VPN,
     ).sortedByDescending { it.first.length }
 
     private val ON_WORDS = setOf(

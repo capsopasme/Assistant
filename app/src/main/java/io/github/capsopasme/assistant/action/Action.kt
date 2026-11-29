@@ -37,7 +37,9 @@ enum class SwitchTarget(val label: String, val toolName: String) {
     DND("勿扰模式", "do_not_disturb"),
     LOCATION("定位", "location"),
     AUTO_ROTATE("自动旋转", "auto_rotate"),
-    NFC("NFC", "nfc");
+    NFC("NFC", "nfc"),
+    /** MineReality VPN（capsopasme/MineReality） */
+    VPN("VPN", "vpn");
 
     companion object {
         fun fromTool(name: String): SwitchTarget? = entries.firstOrNull { it.toolName == name.trim().lowercase() }
