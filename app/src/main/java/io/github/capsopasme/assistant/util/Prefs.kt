@@ -42,6 +42,20 @@ class Prefs(context: Context) {
     val feedbackHaptic get() = sp.getBoolean(KEY_FEEDBACK_HAPTIC, true)
     /** how long the OCR models stay loaded after use */
     val ocrKeepMs: Long get() = sp.getString(KEY_OCR_KEEP, null)?.toLongOrNull()?.coerceIn(30_000, 3_600_000) ?: 180_000L
+    /** OCR arithmetic: auto (fp16 once the on-phone self-test showed it reads exactly like fp32), fp32, fp16 */
+    val ocrPrecision: String get() = sp.getString(KEY_OCR_PRECISION, OCR_AUTO) ?: OCR_AUTO
+    /** text detection on a smaller image (long side 1280) instead of PaddleOCR's own full resolution */
+    val ocrFastDetect get() = sp.getBoolean(KEY_OCR_FAST, false)
+    /** the app version whose fp16 self-test passed (negative: failed for that version) */
+    var ocrFp16Verified: Int
+        get() = sp.getInt(KEY_OCR_FP16_OK, 0)
+        set(v) = sp.edit().putInt(KEY_OCR_FP16_OK, v).apply()
+    /** the last self-test result (JSON), for the diagnostics page */
+    var ocrSelfTest: String?
+        get() = sp.getString(KEY_OCR_SELFTEST, null)
+        set(v) = sp.edit().putString(KEY_OCR_SELFTEST, v).apply()
+    /** keep a report of the last masked screenshot (recognized text included) for checking test pages */
+    val shotReport get() = sp.getBoolean(KEY_SHOT_REPORT, false)
     /** "看屏幕": also send the screenshot itself to the model (DeepSeek reads images), not only the OCR text */
     val screenImage get() = sp.getBoolean(KEY_SCREEN_IMAGE, true)
     /** three-finger swipe up (statusbar_dt2s) → masked screenshot */
@@ -72,6 +86,14 @@ class Prefs(context: Context) {
         const val KEY_FEEDBACK_SOUND = "feedback_sound"
         const val KEY_FEEDBACK_HAPTIC = "feedback_haptic"
         const val KEY_OCR_KEEP = "ocr_keep_ms"
+        const val KEY_OCR_PRECISION = "ocr_precision"
+        const val KEY_OCR_FAST = "ocr_fast_detect"
+        const val KEY_OCR_FP16_OK = "ocr_fp16_verified"
+        const val KEY_OCR_SELFTEST = "ocr_selftest"
+        const val KEY_SHOT_REPORT = "shot_report"
+        const val OCR_AUTO = "auto"
+        const val OCR_FP32 = "fp32"
+        const val OCR_FP16 = "fp16"
         const val KEY_SCREEN_IMAGE = "screen_image"
         const val KEY_GESTURE_SHOT = "gesture_shot"
         const val KEY_GESTURE_NAV = "gesture_nav_assist"

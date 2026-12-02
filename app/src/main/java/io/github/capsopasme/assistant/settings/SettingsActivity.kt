@@ -86,6 +86,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("charge") { startActivity(Intent(requireContext(), ChargeSettingsActivity::class.java)) }
         click("test_model") { testModel() }
         click("diagnostics") { showDiagnostics() }
+        click("ocr_selftest") { runOcrSelfTest() }
+        click("shot_report_share") { shareShotReport() }
         click("memory") { showMemory() }
         click("privacy_status") { refreshPrivacy() }
         click("privacy_log") { showPrivacyLog() }
@@ -131,6 +133,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     override fun onResume() {
         super.onResume()
+        findPreference<Preference>("ocr_selftest")?.summary =
+            io.github.capsopasme.assistant.ocr.OcrSelfTest.describe(Prefs.get(requireContext()).ocrSelfTest, null)
         KeepAliveService.sync(requireContext())
         refreshStatus()
         refreshPrivacy()
@@ -412,6 +416,28 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 .setNegativeButton("关闭", null)
                 .show()
         }
+    }
+
+    private fun runOcrSelfTest() {
+        val pref = findPreference<Preference>("ocr_selftest") ?: return
+        val ctx = requireContext().applicationContext
+        pref.summary = "正在自检（约几秒）…"
+        viewLifecycleOwner.lifecycleScope.launch {
+            val r = runCatching { io.github.capsopasme.assistant.ocr.OcrEngine.selfTest(ctx) }
+            io.github.capsopasme.assistant.ocr.OcrEngine.scheduleRelease(ctx)
+            pref.summary = io.github.capsopasme.assistant.ocr.OcrSelfTest.describe(r.getOrNull()?.toString(), r.exceptionOrNull())
+        }
+    }
+
+    private fun shareShotReport() {
+        val ctx = requireContext()
+        val f = io.github.capsopasme.assistant.shot.MaskedShot.reportFile(ctx)
+        if (!f.isFile) { message("打码自检报告", "还没有报告：打开开关后三指上滑截一张图"); return }
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, f.readText())
+        }
+        startActivity(android.content.Intent.createChooser(send, "分享打码报告"))
     }
 
     private fun message(title: String, text: String) {

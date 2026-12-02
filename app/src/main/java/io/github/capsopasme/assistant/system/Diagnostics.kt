@@ -28,6 +28,12 @@ object Diagnostics {
             out.append("最近一次暂停不响应音频焦点的应用：").append(it).append('\n')
         }
         out.append("最近一次识别屏幕文字：").append(io.github.capsopasme.assistant.ocr.OcrStats.summary()).append('\n')
+        val prefs = io.github.capsopasme.assistant.util.Prefs.get(context)
+        out.append("识别精度：").append(prefs.ocrPrecision).append(if (prefs.ocrFastDetect) "，快速检测" else "，官方分辨率")
+            .append("；自检：").append(io.github.capsopasme.assistant.ocr.OcrSelfTest.describe(prefs.ocrSelfTest, null)).append('\n')
+        if (io.github.capsopasme.assistant.ocr.OcrEngine.loaded) {
+            out.append("OCR 进程：").append(io.github.capsopasme.assistant.ocr.OcrEngine.nativeStats(context)).append('\n')
+        }
         out.append("现在：").append(fmt.format(Date())).append("\n\n")
 
         if (!RootShell.available()) {

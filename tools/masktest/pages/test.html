@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>隐私打码截屏边界测试页（PP-OCR 水平增强版）</title>
+  <style>
+    :root {
+      --bg-page: #f2f3f5;
+      --bg-card: #ffffff;
+      --text-main: #1d2129;
+      --text-sub: #4e5969;
+      --border-color: #e5e6eb;
+      --accent: #165dff;
+      --bubble-left: #ffffff;
+      --bubble-right: #95ec69;
+    }
+    body.theme-note {
+      --bg-page: #f5eedc;
+      --bg-card: #fcf8ee;
+      --text-main: #2c261c;
+      --text-sub: #6b5e4c;
+      --border-color: #e6dcc4;
+    }
+    body.theme-dark {
+      --bg-page: #121212;
+      --bg-card: #1e1e1e;
+      --text-main: #e5e5e5;
+      --text-sub: #a0a0a0;
+      --border-color: #333333;
+      --bubble-left: #2c2c2e;
+      --bubble-right: #2b6e3f;
+    }
+    body.theme-gradient {
+      --bg-page: linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%);
+      --bg-card: rgba(255, 255, 255, 0.88);
+      --text-main: #1a1a2e;
+      --text-sub: #4a4a68;
+      --border-color: rgba(255, 255, 255, 0.5);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      background: var(--bg-page);
+      color: var(--text-main);
+      line-height: 1.55;
+      padding-bottom: 80px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 顶部控制栏 */
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(25, 25, 28, 0.92);
+      backdrop-filter: blur(10px);
+      color: #fff;
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+    }
+    .toolbar-row {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      margin-bottom: 6px;
+    }
+    .toolbar-row:last-child { margin-bottom: 0; }
+    .toolbar-row::-webkit-scrollbar { display: none; }
+    .btn-pill {
+      flex-shrink: 0;
+      background: rgba(255,255,255,0.14);
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      padding: 4px 10px;
+      font-size: 12px;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn-pill.active { background: #165dff; font-weight: 600; }
+
+    .container {
+      max-width: 480px;
+      margin: 0 auto;
+      padding: 12px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 14px;
+      padding: 14px;
+      margin-bottom: 16px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+      scroll-margin-top: 74px;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px dashed var(--border-color);
+    }
+    .card-title { font-size: 15px; font-weight: 700; color: var(--accent); }
+    .badge {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(22, 93, 255, 0.12);
+      color: var(--accent);
+    }
+    .item { font-size: 14px; margin-bottom: 7px; word-break: break-all; }
+    .item:last-child { margin-bottom: 0; }
+    .hint { font-size: 12px; color: var(--text-sub); margin-top: 8px; }
+
+    /* 条码与二维码专区 */
+    .code-box {
+      background: #ffffff;
+      color: #111111;
+      border-radius: 10px;
+      padding: 12px;
+      text-align: center;
+      border: 1px solid #ddd;
+    }
+    .qr-tight-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px; /* 故意极窄间距测试取色污染 */
+      margin-top: 12px;
+      background: #fff;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid #ddd;
+    }
+    .qr-tight-text {
+      text-align: left;
+      color: #111;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    /* 微信聊天气泡模拟 */
+    .chat-box {
+      background: #ededed;
+      border-radius: 10px;
+      padding: 10px;
+      color: #111;
+    }
+    body.theme-dark .chat-box { background: #181818; color: #eee; }
+    .chat-time {
+      text-align: center;
+      font-size: 11px;
+      color: #888;
+      margin: 6px 0;
+    }
+    .msg-row { display: flex; margin-bottom: 10px; align-items: flex-start; gap: 8px; }
+    .msg-row.right { flex-direction: row-reverse; }
+    .avatar {
+      width: 34px; height: 34px; border-radius: 6px;
+      background: #4e6ef2; color: #fff; font-size: 13px;
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .avatar.green { background: #07c160; }
+    .bubble {
+      max-width: 78%;
+      padding: 8px 11px;
+      border-radius: 8px;
+      font-size: 14px;
+      background: var(--bubble-left);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+      word-break: break-all;
+    }
+    .msg-row.right .bubble { background: var(--bubble-right); color: #111; }
+
+    /* 外卖账单模拟 */
+    .receipt-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 5px;
+    }
+    .divider { border-top: 1px dashed var(--border-color); margin: 8px 0; }
+
+    /* 自定义关键词输入框 */
+    .custom-input {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-page);
+      color: var(--text-main);
+      font-size: 14px;
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 顶部导航与主题切换 -->
+  <div class="toolbar">
+    <div class="toolbar-row">
+      <button class="btn-pill active" onclick="setTheme('', this)">纯白底</button>
+      <button class="btn-pill" onclick="setTheme('theme-note', this)">便签黄</button>
+      <button class="btn-pill" onclick="setTheme('theme-dark', this)">深色取色测试</button>
+      <button class="btn-pill" onclick="setTheme('theme-gradient', this)">渐变背景</button>
+    </div>
+    <div class="toolbar-row">
+      <a class="btn-pill" href="#sec-codes">1.双码粘连</a>
+      <a class="btn-pill" href="#sec-ctc">2.CTC精度</a>
+      <a class="btn-pill" href="#sec-format">3.格式上下文</a>
+      <a class="btn-pill" href="#sec-chat">4.微信聊天</a>
+      <a class="btn-pill" href="#sec-order">5.外卖账单</a>
+      <a class="btn-pill" href="#sec-control">6.防误伤对照</a>
+    </div>
+  </div>
+
+  <div class="container">
+
+    <!-- 1. 二维码与条形码混排 -->
+    <div class="card" id="sec-codes">
+      <div class="card-header">
+        <span class="card-title">一、同屏双码 + 边缘取色污染</span>
+        <span class="badge">ZXing 多码 / 高度外扩</span>
+      </div>
+      <div class="code-box">
+        <div style="font-size:12px;color:#666;margin-bottom:4px;"><span data-safe>模拟付款码（Code 128B 一维条形码）</span></div>
+        <canvas data-pii="qr" id="barcodeCanvas" style="max-width:100%;height:64px;"></canvas>
+        <div style="font-size:13px;letter-spacing:2px;margin-top:2px;"><span data-pii="qr">2894 7102 8394 1029</span></div>
+      </div>
+
+      <div class="qr-tight-wrap">
+        <canvas data-pii="qr" id="qrCanvas" width="116" height="116"></canvas>
+        <div class="qr-tight-text">
+          <div><strong>紧贴黑块边缘文字：</strong></div>
+          <div><span data-safe>手机：</span><span data-pii="phone">13812345678</span></div>
+          <div><span data-safe>微信：</span><span data-pii="account">wxid_edge9988</span></div>
+          <div style="font-size:11px;color:#666;">(检查色块是否误采样二维码黑色)</div>
+        </div>
+      </div>
+      <div class="hint">验收：① 条码和二维码必须同时被遮住（不能漏第二个）；② 条码色块需完整覆盖高度而非细线；③ 紧贴二维码的手机号底色应为白色而非纯黑。</div>
+    </div>
+
+    <!-- 2. CTC 字符级坐标定位精度 -->
+    <div class="card" id="sec-ctc">
+      <div class="card-header">
+        <span class="card-title">二、CTC 字符级坐标定位精度</span>
+        <span class="badge">窄字符挤压 / 多目标拆分</span>
+      </div>
+      <div class="item"><strong>极窄字符挤压：</strong><span data-safe>确认手机</span><span data-pii="phone">11111111111</span><span data-safe>是否已绑定</span></div>
+      <div class="item"><strong>极宽字符拉伸：</strong><span data-safe>核对卡号</span><span data-pii="bank">6222888800008888</span><span data-safe>是否正确</span></div>
+      <div class="item"><strong>单行三目标拆分：</strong><span data-pii="name">林更新</span> <span data-pii="phone">13611112222</span> <span data-pii="id">110105199003072311</span></div>
+      <div class="item" style="font-size:10px;"><strong>超小字号(10px)：</strong><span data-safe>紧急联系人：</span><span data-pii="name">张无忌</span> <span data-safe>电话：</span><span data-pii="phone">13912345678</span> <span data-safe>身份证：</span><span data-pii="id">11010519900307232X</span></div>
+      <div class="item" style="font-size:20px;font-weight:700;"><span data-safe>大字号：</span><span data-pii="phone">13700009999</span></div>
+      <div class="item">
+        <strong>自定义敏感词测试（可在下方修改）：</strong>
+        <input class="custom-input" type="text" value="内部代号：深蓝计划-709 / 接头地点：星巴克臻选店" />
+      </div>
+    </div>
+
+    <!-- 3. 基础格式校验与跨行上下文 -->
+    <div class="card" id="sec-format">
+      <div class="card-header">
+        <span class="card-title">三、格式校验 + 跨行上下文配对</span>
+        <span class="badge">GB11643 / Luhn / 跨行</span>
+      </div>
+      <div class="item"><span data-safe>手机变体：</span><span data-pii="phone">+86 139-8765-4321</span> / <span data-pii="phone">135 0013 5000</span></div>
+      <div class="item"><span data-safe>座机号码：</span><span data-pii="landline">010-88886666</span> / <span data-pii="landline">(021) 62345678</span></div>
+      <div class="item"><span data-safe>身份证X尾号：</span><span data-pii="id">11010519900307232X</span><span data-safe>（小写：</span><span data-pii="id">11010519900307232x</span>）</div>
+      <div class="item"><span data-safe>银行卡空格：</span><span data-pii="bank">6222 0210 0111 2221</span></div>
+      <div class="item"><span data-safe>邮箱与车牌：</span><span data-pii="email">zhangsan.dev_2026@example.com</span> / <span data-pii="plate">京A88888</span> / <span data-pii="plate">粤B·D12345</span></div>
+      <div class="item"><span data-safe>内网IP端口：</span><span data-pii="ip">192.168.1.105:8080</span></div>
+      <div class="divider"></div>
+      <div class="item">无冒号/后缀：<span data-safe>联系人: </span><span data-pii="name">欧阳娜娜</span><span data-safe>(女士)</span> ｜ <span data-safe>户名</span> <span data-pii="name">王小明</span></div>
+      <div class="item"><strong><span data-safe>跨行地址标签：</span></strong></div>
+      <div class="item">收货地址：</div>
+      <div class="item"><span data-pii="address">广东省深圳市南山区科技园南区高新南一道9号创维大厦A座1208室</span></div>
+      <div class="divider"></div>
+      <div class="item"><span data-safe>前置验证码：</span><span data-pii="code">8392</span> <span data-safe>是您的登录验证码，如非本人操作请忽略。</span></div>
+      <div class="item">后置验证码：【XX科技】<span data-safe>您的验证码为</span> <span data-pii="code">492810</span><span data-safe>，5分钟内有效。</span></div>
+      <div class="item">账密凭据：<span data-safe>账号: </span><span data-pii="account">admin_user01</span> &nbsp; <span data-safe>密码：</span><span data-pii="secret">P@ssw0rd!99</span></div>
+    </div>
+
+    <!-- 4. 模拟微信聊天记录 -->
+    <div class="card" id="sec-chat">
+      <div class="card-header">
+        <span class="card-title">四、模拟微信聊天（口语嵌入+干扰项）</span>
+        <span class="badge">非表单上下文</span>
+      </div>
+      <div class="chat-box">
+        <div class="chat-time">技术交流群(128) · 14:22</div>
+        <div class="msg-row">
+          <div class="avatar">陈</div>
+          <div class="bubble">@陈默 下午两点腾讯会议，<span data-safe>会议号：892-451-039，入会密码</span> <span data-pii="secret">6688</span><span data-safe>，别迟到。</span></div>
+        </div>
+        <div class="msg-row">
+          <div class="avatar green">林</div>
+          <div class="bubble">我先把合同寄过去，你直接写<span data-safe>收件地址：</span><span data-pii="address">上海市浦东新区张江高科技园区博云路2号3层</span>，找<span data-pii="name">苏晴</span>签收，<span data-safe>电话填我</span><span data-pii="phone">18621998877</span><span data-safe>就行。</span></div>
+        </div>
+        <div class="msg-row right">
+          <div class="avatar">苏</div>
+          <div class="bubble">收到！顺便把你身份证号发我一下，我这边做个访客登记。</div>
+        </div>
+        <div class="msg-row">
+          <div class="avatar green">林</div>
+          <div class="bubble"><span data-pii="id">310115199208154425</span></div>
+        </div>
+        <div class="msg-row right">
+          <div class="avatar">苏</div>
+          <div class="bubble">OK，<span data-safe>我微信号是</span> <span data-pii="account">suqing_sh2026</span>，<span data-safe>转账 ¥1,250.00 已收</span>，<span data-safe>门禁密码</span> <span data-pii="secret">#4829#</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. 模拟外卖/电商账单 -->
+    <div class="card" id="sec-order">
+      <div class="card-header">
+        <span class="card-title">五、外卖/电商账单（高密度数字干扰）</span>
+        <span class="badge">半脱敏共存</span>
+      </div>
+      <div class="receipt-row"><span><span data-safe>取餐码：#408</span></span><span><span data-safe>商家电话：</span><span data-pii="landline">010-64789900</span></span></div>
+      <div class="receipt-row"><span>香辣牛肉面(大份) x1</span><span>¥28.00</span></div>
+      <div class="receipt-row"><span>配送费 / 打包费</span><span>¥5.50</span></div>
+      <div class="receipt-row"><strong>实付金额</strong><strong>¥34.50</strong></div>
+      <div class="divider"></div>
+      <div class="item"><span data-safe>配送地址：</span><span data-pii="address">北京市朝阳区望京SOHO塔1 B座 1803室</span></div>
+      <div class="item"><span data-safe>收货人(已脱敏应跳过)：周*(先生) 138****9900</span></div>
+      <div class="item"><span data-safe>配送骑手(明文应打码)：</span><span data-pii="name">王建国</span> <span data-pii="phone">15900112233</span></div>
+      <div class="item"><span data-safe>订单号码(非Luhn卡号)：</span><span data-pii="account">4829 1039 4820 1192</span></div>
+      <div class="item"><span data-safe>下单时间：2026-12-02 12:15:33</span></div>
+    </div>
+
+    <!-- 6. 防误伤对照组 -->
+    <div class="card" id="sec-control">
+      <div class="card-header">
+        <span class="card-title">六、对照组（以下整张卡片均不应打码）</span>
+        <span class="badge">零误伤测试</span>
+      </div>
+      <div class="item"><span data-safe>已脱敏数据：138****5678 / 110105********2311 / 张*远</span></div>
+      <div class="item"><span data-safe>版本号(防误判IP)：当前版本 v2.3.0.15，内核 5.15.148</span></div>
+      <div class="item"><span data-safe>金额与时间：实付 199.99 元，2026-12-02 14:30:00</span></div>
+      <div class="item"><span data-safe>普通商品编号：SKU-99887766 / 会议号 892-451-039</span></div>
+      <div class="item"><span data-safe>校验码错误假号：110105199003072319 / 6222021001112228</span></div>
+      <div class="item"><span data-safe>空泛提示文案：请填写您的详细地址与收件人姓名以便发货</span></div>
+    </div>
+
+  </div>
+
+  <script>
+    function setTheme(cls, btn) {
+      document.body.className = cls;
+      document.querySelectorAll('.toolbar-row:first-child .btn-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+
+    // ==========================================
+    // 1. 纯离线 Code 128B 条形码生成器 (ISO/IEC 15417)
+    // ==========================================
+    (function renderCode128() {
+      const PATTERNS = [
+        "212222","222122","222221","121223","121322","131222","122213","122312","132212","221213",
+        "221312","231212","112232","122132","122231","113222","123122","123221","223211","221132",
+        "221231","213212","223112","312131","311222","321122","321221","312212","322112","322211",
+        "212123","212321","232121","111323","131123","131321","112313","132113","132311","211313",
+        "231113","231311","112133","112331","132131","113123","113321","133121","313121","211331",
+        "231131","213113","213311","213131","311123","311321","331121","312113","312311","332111",
+        "314111","221411","431111","111224","111422","121124","121421","141122","141221","112214",
+        "112412","122114","122411","142112","142211","241211","221114","413111","241112","134111",
+        "111242","121142","121241","114212","124112","124211","411212","421112","421211","212141",
+        "214121","412121","111143","111341","131141","114113","114311","411113","411311","113141",
+        "114131","311141","411131","211412","211214","211232","2331112"
+      ];
+      const text = "2894710283941029";
+      const codes = [104]; // Start B
+      let checksum = 104;
+      for (let i = 0; i < text.length; i++) {
+        const val = text.charCodeAt(i) - 32;
+        codes.push(val);
+        checksum += val * (i + 1);
+      }
+      codes.push(checksum % 103);
+      codes.push(106); // Stop
+
+      let bits = "0000000000"; // Left quiet zone
+      codes.forEach(c => {
+        const pat = PATTERNS[c];
+        for (let j = 0; j < pat.length; j++) {
+          const w = parseInt(pat[j], 10);
+          bits += (j % 2 === 0 ? "1" : "0").repeat(w);
+        }
+      });
+      bits += "0000000000"; // Right quiet zone
+
+      const canvas = document.getElementById("barcodeCanvas");
+      const scale = 2;
+      canvas.width = bits.length * scale;
+      canvas.height = 120;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#000000";
+      for (let i = 0; i < bits.length; i++) {
+        if (bits[i] === "1") {
+          ctx.fillRect(i * scale, 0, scale, canvas.height);
+        }
+      }
+    })();
+
+    // ==========================================
+    // 2. 纯离线 ISO QR Code (Version 2-L) 生成器
+    // ==========================================
+    (function renderQRCode() {
+      const payload = "https://u.wechat.com/test2026";
+      const SIZE = 25;
+      const grid = Array.from({ length: SIZE }, () => Array(SIZE).fill(null));
+      const isFunc = Array.from({ length: SIZE }, () => Array(SIZE).fill(false));
+
+      function setModule(r, c, dark, func = true) {
+        if (r >= 0 && r < SIZE && c >= 0 && c < SIZE) {
+          grid[r][c] = dark ? 1 : 0;
+          if (func) isFunc[r][c] = true;
+        }
+      }
+
+      function drawFinder(r0, c0) {
+        for (let r = -1; r <= 7; r++) {
+          for (let c = -1; c <= 7; c++) {
+            const inOuter = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+            const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
+            const inInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+            setModule(r0 + r, c0 + c, inOuter && (onBorder || inInner), true);
+          }
+        }
+      }
+      drawFinder(0, 0);
+      drawFinder(0, SIZE - 7);
+      drawFinder(SIZE - 7, 0);
+
+      for (let r = -2; r <= 2; r++) {
+        for (let c = -2; c <= 2; c++) {
+          const dark = Math.max(Math.abs(r), Math.abs(c)) !== 1;
+          setModule(18 + r, 18 + c, dark, true);
+        }
+      }
+
+      for (let i = 8; i < SIZE - 8; i++) {
+        setModule(6, i, i % 2 === 0, true);
+        setModule(i, 6, i % 2 === 0, true);
+      }
+
+      setModule(SIZE - 8, 8, true, true);
+      const formatBits = 0x77C4;
+      for (let i = 0; i < 15; i++) {
+        const bit = ((formatBits >> (14 - i)) & 1) === 1;
+        if (i < 6) setModule(8, i, bit, true);
+        else if (i === 6) setModule(8, 7, bit, true);
+        else if (i === 7) setModule(8, 8, bit, true);
+        else if (i === 8) setModule(7, 8, bit, true);
+        else setModule(14 - i, 8, bit, true);
+        if (i < 7) setModule(SIZE - 1 - i, 8, bit, true);
+        else setModule(8, SIZE - 15 + i, bit, true);
+      }
+
+      const dataBytes = [];
+      let bitBuf = 0, bitLen = 0;
+      function pushBits(val, len) {
+        bitBuf = (bitBuf << len) | val;
+        bitLen += len;
+        while (bitLen >= 8) {
+          bitLen -= 8;
+          dataBytes.push((bitBuf >> bitLen) & 0xff);
+        }
+      }
+      pushBits(0b0100, 4);
+      pushBits(payload.length, 8);
+      for (let i = 0; i < payload.length; i++) pushBits(payload.charCodeAt(i), 8);
+      pushBits(0, 4);
+      const pads = [0xEC, 0x11];
+      let padIdx = 0;
+      while (dataBytes.length < 34) dataBytes.push(pads[padIdx++ % 2]);
+
+      const gfExp = new Uint8Array(512), gfLog = new Uint8Array(256);
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        gfExp[i] = x; gfLog[x] = i;
+        x = (x << 1) ^ (x & 0x80 ? 0x11d : 0);
+      }
+      for (let i = 255; i < 512; i++) gfExp[i] = gfExp[i - 255];
+      const gfMul = (a, b) => (a === 0 || b === 0) ? 0 : gfExp[gfLog[a] + gfLog[b]];
+
+      let gen = [1];
+      for (let i = 0; i < 10; i++) {
+        const next = new Array(gen.length + 1).fill(0);
+        for (let j = 0; j < gen.length; j++) {
+          next[j] ^= gen[j];
+          next[j + 1] ^= gfMul(gen[j], gfExp[i]);
+        }
+        gen = next;
+      }
+      const rem = new Array(10).fill(0);
+      for (const b of dataBytes) {
+        const factor = b ^ rem[0];
+        rem.shift();
+        rem.push(0);
+        for (let i = 0; i < 10; i++) rem[i] ^= gfMul(gen[i + 1], factor);
+      }
+      const allBytes = dataBytes.concat(rem);
+
+      let byteIdx = 0, bitMask = 0x80, up = true;
+      for (let col = SIZE - 1; col >= 1; col -= 2) {
+        if (col === 6) col--;
+        for (let i = 0; i < SIZE; i++) {
+          const r = up ? (SIZE - 1 - i) : i;
+          for (let dx = 0; dx < 2; dx++) {
+            const c = col - dx;
+            if (!isFunc[r][c]) {
+              let dark = (allBytes[byteIdx] & bitMask) !== 0;
+              if ((r + c) % 2 === 0) dark = !dark;
+              setModule(r, c, dark, false);
+              bitMask >>= 1;
+              if (bitMask === 0) { bitMask = 0x80; byteIdx++; }
+            }
+          }
+        }
+        up = !up;
+      }
+
+      const canvas = document.getElementById("qrCanvas");
+      const ctx = canvas.getContext("2d");
+      const quiet = 2;
+      const cell = canvas.width / (SIZE + quiet * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#000000";
+      for (let r = 0; r < SIZE; r++) {
+        for (let c = 0; c < SIZE; c++) {
+          if (grid[r][c] === 1) {
+            ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, Math.ceil(cell), Math.ceil(cell));
+          }
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

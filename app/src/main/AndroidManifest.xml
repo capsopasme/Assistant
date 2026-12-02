@@ -184,6 +184,12 @@
             android:taskAffinity="io.github.capsopasme.assistant.permission"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- OCR and masking (native core) in a process of its own: exits when the models are released -->
+        <service
+            android:name=".ocr.OcrService"
+            android:exported="false"
+            android:process=":ocr" />
+
         <!-- digital assistant, kept bound by the system; the panel is drawn in its session window -->
         <service
             android:name=".vis.AssistVoiceService"

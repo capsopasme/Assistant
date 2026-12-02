@@ -115,4 +115,38 @@ class PrivacyParseTest {
         assertTrue(s.contains("setprop ctl.stop \"\$s\""))
         assertFalse(s.contains("\${'$'}"))
     }
+
+    @Test
+    fun cameraHalPidsFromPsSkipTheUsbProvider() {
+        // Xiaomi 13, HyperOS 3: the phone's provider and the external (USB) one
+        val ps = """
+              PID NAME
+             1989 android.hardware.camera.provider@2.7-external-service
+             2412 vendor.qti.camera.provider-service_64
+             3341 cameraserver
+        """.trimIndent()
+        assertEquals(listOf(2412), PrivacyParse.cameraHalPids(ps))
+    }
+
+    @Test
+    fun cpuTicksSumUserAndSystemTime() {
+        val out = "2412 2412 (provider-servic) S 1 2412 0 0 -1 1077936384 9054 0 0 0 731 412 0 0 -2 0 33 0 2189 9876543 1234\n" +
+            "77 77 (we ird) name) R 1 77 0 0 -1 0 0 0 0 0 5 6 0 0"
+        assertEquals(mapOf(2412 to 1143L, 77 to 11L), PrivacyParse.cpuTicks(out))
+    }
+
+    @Test
+    fun rcInterfacesListWhatTheHalProcessAlsoServes() {
+        val rc = """
+            service vendor.camera-provider /odm/bin/hw/vendor.qti.camera.provider-service_64
+                interface aidl android.hardware.camera.provider.ICameraProvider/vendor_qti/0
+                interface vendor.qti.hardware.camera.postproc@1.0::IPostProcService camerapostprocservice
+                interface vendor.qti.hardware.camera.aon@1.0::IAONService aoncameraservice
+                interface vendor.qti.hardware.camera.aon@1.1::IAONService aoncameraservice
+                interface vendor.xiaomi.hardware.bgservice@1.0::IBGService default
+                interface vendor.xiaomi.hardware.quickcamera@1.0::IQuickCameraService default
+                class hal
+        """.trimIndent()
+        assertEquals(listOf("ICameraProvider", "postproc", "aon", "bgservice", "quickcamera"), PrivacyParse.rcInterfaces(rc))
+    }
 }
