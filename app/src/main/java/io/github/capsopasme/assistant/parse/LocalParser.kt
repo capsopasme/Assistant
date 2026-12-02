@@ -174,6 +174,8 @@ object LocalParser {
         // rest of the sentence must be just the verb
         "vpn" to SwitchTarget.VPN, "代理" to SwitchTarget.VPN, "梯子" to SwitchTarget.VPN,
         "科学上网" to SwitchTarget.VPN, "翻墙" to SwitchTarget.VPN, "魔法" to SwitchTarget.VPN,
+        // the privacy shields ("打开相机" is still the camera app: "相机" is not a switch word)
+        "麦克风" to SwitchTarget.MICROPHONE, "话筒" to SwitchTarget.MICROPHONE, "摄像头" to SwitchTarget.CAMERA,
     ).sortedByDescending { it.first.length }
 
     private val ON_WORDS = setOf(

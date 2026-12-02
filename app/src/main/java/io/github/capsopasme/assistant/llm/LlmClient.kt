@@ -44,17 +44,20 @@ class LlmClient(
         }
         if (code in 200..299) return parse(text)
 
-        // fields such as "thinking" are not accepted by every model: try once more without them
-        if (useExtras && (code == 400 || code == 422) &&
-            Regex("thinking|reasoning|unknown|unrecognized|not support|invalid.*param|extra", RegexOption.IGNORE_CASE).containsMatchIn(text)
-        ) {
-            extrasRejected += extrasKey
+        // fields such as "thinking" are not accepted by every model: try once more without them.
+        // Only an error that names those fields counts, and they are dropped for good only when the
+        // request then goes through: an unrelated 400 (a bad image, an unknown model…) must not
+        // switch the model into slow "thinking" answers for the rest of the process's life.
+        if (useExtras && (code == 400 || code == 422) && EXTRAS_ERROR.containsMatchIn(text)) {
             val (code2, text2) = try {
                 postWithRetry("$baseUrl/chat/completions", buildBody(messages, tools, false, maxTokens))
             } catch (e: IOException) {
                 throw LlmException(networkMessage(e), e)
             }
-            if (code2 in 200..299) return parse(text2)
+            if (code2 in 200..299) {
+                extrasRejected += extrasKey
+                return parse(text2)
+            }
             throw LlmException(httpMessage(code2, text2))
         }
         throw LlmException(httpMessage(code, text))
@@ -189,6 +192,9 @@ class LlmClient(
     }
 
     companion object {
+        /** an error about the speed-up fields themselves ("thinking" / "reasoning_effort") */
+        private val EXTRAS_ERROR = Regex("thinking|reasoning", RegexOption.IGNORE_CASE)
+
         /** provider/model pairs that refused the speed-up fields; kept for the process lifetime */
         private val extrasRejected = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         private val io = Executors.newCachedThreadPool { r -> Thread(r, "llm-http").apply { isDaemon = true } }

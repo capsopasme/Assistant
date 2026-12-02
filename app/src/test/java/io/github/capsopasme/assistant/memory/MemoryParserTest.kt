@@ -68,5 +68,12 @@ class MemoryParserTest {
         assertFalse(ScreenIntent.matches("打开蓝牙"))
         assertFalse(ScreenIntent.matches("翻译一下hello world"))
         assertTrue(ScreenIntent.wantsFresh("再看一下"))
+        // pointing the camera at something
+        assertTrue(ScreenIntent.matches("帮我看看这个是什么"))
+        assertTrue(ScreenIntent.matches("这是什么花"))
+        assertTrue(ScreenIntent.matches("这个叫什么"))
+        assertFalse(ScreenIntent.matches("锁屏"))
+        // read like a memory question, so the panel skips the memory for screen requests
+        assertTrue(MemoryParser.parse("帮我看看这个是什么") is MemoryCommand.Recall)
     }
 }

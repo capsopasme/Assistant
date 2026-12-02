@@ -18,6 +18,8 @@ import android.view.KeyEvent
 import io.github.capsopasme.assistant.action.ActionResult
 import io.github.capsopasme.assistant.action.MediaCommand
 import io.github.capsopasme.assistant.action.SwitchTarget
+import io.github.capsopasme.assistant.privacy.PrivacyGuard
+import io.github.capsopasme.assistant.privacy.Shield
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -52,6 +54,20 @@ class SystemControl(private val context: Context) {
         SwitchTarget.AUTO_ROTATE -> Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
         SwitchTarget.NFC -> NfcAdapter.getDefaultAdapter(context)?.isEnabled
         SwitchTarget.VPN -> MineVpn.isOn()
+        SwitchTarget.MICROPHONE -> !PrivacyGuard.wanted(context, Shield.MIC)
+        SwitchTarget.CAMERA -> !PrivacyGuard.wanted(context, Shield.CAMERA)
+    }
+
+    private fun locked() = context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    /** microphone / cameras: "打开" gives them back, "关闭" cuts them off */
+    private suspend fun setShield(s: Shield, t: SwitchTarget, wanted: Boolean?): ActionResult {
+        val usable = !PrivacyGuard.wanted(context, s)
+        val allow = wanted ?: !usable
+        if (allow == usable) return ActionResult(true, if (allow) "${t.label}本来就是可用的" else "${t.label}已经是断开状态")
+        if (allow && locked()) return ActionResult(false, "解锁后才能恢复${t.label}")
+        val r = PrivacyGuard.set(context, s, block = !allow)
+        return ActionResult(r.ok, r.message)
     }
 
     private suspend fun rootGet(cmd: String): String? {
@@ -60,7 +76,22 @@ class SystemControl(private val context: Context) {
     }
 
     suspend fun setSwitch(target: SwitchTarget, wanted: Boolean?): ActionResult {
-        if (target == SwitchTarget.FLASHLIGHT) return setTorch(wanted)
+        if (target == SwitchTarget.MICROPHONE) return setShield(Shield.MIC, target, wanted)
+        if (target == SwitchTarget.CAMERA) return setShield(Shield.CAMERA, target, wanted)
+        if (target == SwitchTarget.FLASHLIGHT) {
+            // the torch is driven by the camera HAL, which is stopped while the cameras are cut off
+            if (PrivacyGuard.wanted(context, Shield.CAMERA) && wanted != false) {
+                return ActionResult(false, "摄像头断流中，手电筒暂时不可用（在控制中心点「摄像头断流」恢复）")
+            }
+            return setTorch(wanted)
+        }
+        // "打开定位" during deep-off ends it first (its watch would switch location off again)
+        if (target == SwitchTarget.LOCATION && wanted != false && PrivacyGuard.wanted(context, Shield.LOCATION)) {
+            if (locked()) return ActionResult(false, "定位深禁中，解锁后才能打开定位")
+            val r = PrivacyGuard.set(context, Shield.LOCATION, false)
+            if (!r.ok) return ActionResult(false, r.message)
+            if (wanted == null) return ActionResult(true, r.message)
+        }
         // MineReality answers with its real state itself, no polling here
         if (target == SwitchTarget.VPN) return MineVpn.set(context, wanted)
         if (target == SwitchTarget.NFC && NfcAdapter.getDefaultAdapter(context) == null) return ActionResult(false, "这台手机没有 NFC")
@@ -102,7 +133,7 @@ class SystemControl(private val context: Context) {
             SwitchTarget.LOCATION -> "cmd location set-location-enabled $on"
             SwitchTarget.AUTO_ROTATE -> "settings put system accelerometer_rotation ${if (on) 1 else 0}"
             SwitchTarget.NFC -> "svc nfc $en"
-            SwitchTarget.FLASHLIGHT, SwitchTarget.VPN -> error("not a root switch")
+            SwitchTarget.FLASHLIGHT, SwitchTarget.VPN, SwitchTarget.MICROPHONE, SwitchTarget.CAMERA -> error("not a root switch")
         }
     }
 
@@ -134,6 +165,7 @@ class SystemControl(private val context: Context) {
             SwitchTarget.DND -> Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)
             SwitchTarget.FLASHLIGHT -> return ActionResult(false, "无法控制手电筒")
             SwitchTarget.VPN -> return ActionResult(false, "需要 root 权限才能控制 MineReality")
+            SwitchTarget.MICROPHONE, SwitchTarget.CAMERA -> return ActionResult(false, "需要 root 权限")
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val opened = runCatching { context.startActivity(page) }.isSuccess
         return ActionResult(false, "没有 root 权限，无法直接${word}${t.label}" + if (opened) "，已打开设置页" else "", leftApp = opened)

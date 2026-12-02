@@ -1,0 +1,553 @@
+package io.github.capsopasme.assistant.privacy
+
+import android.content.Context
+import android.hardware.camera2.CameraManager
+import android.location.LocationManager
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import io.github.capsopasme.assistant.system.RootShell
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
+
+/** The three privacy shields behind the quick-settings tiles. */
+enum class Shield(val key: String, val label: String, val tileLabel: String) {
+    MIC("mic", "麦克风", "麦克风断流"),
+    CAMERA("camera", "摄像头", "摄像头断流"),
+    LOCATION("location", "定位", "定位深禁"),
+}
+
+/**
+ * Microphone and camera cut-off, deep location off. All through root, each step read back.
+ *
+ * - **Microphone**: the system's own microphone privacy toggle, for every user (dual apps live in
+ *   user 999). Apps then record silence, and the audio service also mutes the microphone in the
+ *   audio HAL, which covers phone calls; that second part is read back and shown.
+ * - **Cameras**: the camera privacy toggle first (instantly black frames for whoever is using a
+ *   camera), then the camera HAL process is stopped, so nothing can drive the sensors at all: the
+ *   system then has no cameras. The HAL is only ever stopped while no camera is open (a holder is
+ *   asked to let go through cameraserver, the normal close path), so no session is torn down in the
+ *   middle. While cut off, a camera reappearing (something restarted the HAL) stops it again, at
+ *   most a few times; boot re-applies it through a KernelSU boot-completed script.
+ * - **Location**: location off for every user, background Wi-Fi / Bluetooth scanning and assisted
+ *   GPS off; what was there before is restored afterwards, but only where nobody changed it since.
+ *   Emergency calls keep their location (the system's emergency bypass is not touched).
+ *
+ * One operation at a time ([mutex]); the desired state is kept in the app's preferences, the root
+ * side only keeps flags for the boot script.
+ */
+object PrivacyGuard {
+    private const val PREFS = "privacy"
+    const val FLAG_DIR = "/data/adb/assistant/privacy"
+    private const val BOOT_DIR = "/data/adb/boot-completed.d"
+    private const val BOOT_SCRIPT = "$BOOT_DIR/assistant_privacy.sh"
+    private val GLOBALS = listOf("wifi_scan_always_enabled", "ble_scan_always_enabled", "assisted_gps_enabled")
+    const val KEY_LOC_ENFORCE = "privacy_loc_enforce"
+
+    data class Result(val ok: Boolean, val message: String)
+    data class TileView(val active: Boolean, val subtitle: String)
+
+    private val mutex = Mutex()
+    private val _changes = MutableStateFlow(0)
+    /** bumps whenever a shield's state or note changes (tiles re-render) */
+    val changes: StateFlow<Int> = _changes
+    private val busy = ConcurrentHashMap<Shield, Boolean>()
+
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    fun wanted(ctx: Context, s: Shield): Boolean = sp(ctx).getBoolean(s.key, false)
+    fun anyWanted(ctx: Context) = Shield.entries.any { wanted(ctx, it) }
+    private fun setWanted(ctx: Context, s: Shield, on: Boolean) = sp(ctx).edit().putBoolean(s.key, on).apply()
+    private fun note(ctx: Context, s: Shield): String? = sp(ctx).getString(s.key + "_note", null)
+    internal fun setNote(ctx: Context, s: Shield, note: String?) {
+        sp(ctx).edit().putString(s.key + "_note", note).apply()
+        bump()
+    }
+    fun bump() = _changes.update { it + 1 }
+
+    fun micMuted(ctx: Context) = ctx.getSystemService(AudioManager::class.java)?.isMicrophoneMute == true
+    fun locationOn(ctx: Context) = ctx.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
+
+    /** What a tile shows; cheap (no root), called whenever the panel is pulled down. */
+    fun tileView(ctx: Context, s: Shield): TileView {
+        busy[s]?.let { target -> return TileView(target, if (target) "正在断开…" else "正在恢复…") }
+        val w = wanted(ctx, s)
+        return when (s) {
+            Shield.MIC -> when {
+                !w -> TileView(false, "可用")
+                micMuted(ctx) -> TileView(true, "已断开")
+                else -> TileView(true, note(ctx, s) ?: "已断开（通话未静音）")
+            }
+            Shield.CAMERA -> if (w) TileView(true, note(ctx, s) ?: "已断流") else TileView(false, "可用")
+            Shield.LOCATION -> if (w) TileView(true, note(ctx, s) ?: "已深度关闭") else TileView(false, if (locationOn(ctx)) "定位开" else "定位关")
+        }
+    }
+
+    /** Turns a shield on ([block]) or off. Every outcome is logged; the tiles follow [changes]. */
+    suspend fun set(ctx: Context, s: Shield, block: Boolean): Result {
+        val app = ctx.applicationContext
+        busy[s] = block
+        bump()
+        return try {
+            mutex.withLock {
+                if (!RootShell.available()) {
+                    Result(false, "需要 root：在 KernelSU 管理器里给「助手」开启超级用户")
+                } else when (s) {
+                    Shield.MIC -> mic(app, block)
+                    Shield.CAMERA -> camera(app, block)
+                    Shield.LOCATION -> location(app, block, keepLocationOn = false)
+                }
+            }.also { PrivacyLog.add(app, "${s.label} → ${if (block) "断开" else "恢复"}：${if (it.ok) "✓" else "✗"} ${it.message}") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PrivacyLog.add(app, "${s.label}：出错 ${e.javaClass.simpleName}: ${e.message}")
+            Result(false, "${s.label}：出错了（${e.message ?: e.javaClass.simpleName}）")
+        } finally {
+            busy.remove(s)
+            withContext(NonCancellable) {
+                runCatching { syncBootScript(app) }
+                withContext(Dispatchers.Main) { PrivacyWatch.sync(app) }
+            }
+            bump()
+        }
+    }
+
+    // --- users ------------------------------------------------------------------------------------
+
+    private suspend fun users(): List<Int> =
+        PrivacyParse.users(RootShell.run("pm list users 2>/dev/null || cmd user list", 8_000).out)
+
+    /** the system's sensor privacy toggle; user 0 must take it, other users are best effort */
+    private suspend fun sensorPrivacy(sensor: String, on: Boolean, users: List<Int>): Result {
+        val verb = if (on) "enable" else "disable"
+        val r = RootShell.run("cmd sensor_privacy $verb 0 $sensor", 8_000)
+        if (!r.ok || BAD_OUTPUT.containsMatchIn(r.out)) {
+            return Result(false, "系统不接受 $sensor 隐私开关（${r.out.ifBlank { "code ${r.code}" }.take(100)}）")
+        }
+        val others = users.filter { it != 0 }
+        if (others.isNotEmpty()) {
+            RootShell.run(others.joinToString("; ") { "cmd sensor_privacy $verb $it $sensor >/dev/null 2>&1" } + "; true", 8_000)
+        }
+        return Result(true, "")
+    }
+
+    private val BAD_OUTPUT = Regex("(?i)unknown command|invalid|exception|error|not supported|usage:")
+
+    private suspend fun sensorDump(): String = RootShell.run("dumpsys sensor_privacy", 6_000).out
+
+    // --- microphone -------------------------------------------------------------------------------
+
+    private suspend fun mic(ctx: Context, block: Boolean): Result {
+        val users = users()
+        sensorPrivacy("microphone", block, users).let { if (!it.ok) return it }
+        setWanted(ctx, Shield.MIC, block)
+        flag("mic", if (block) "1" else null)
+        // the audio service applies its part on its own thread
+        var muted = micMuted(ctx)
+        val deadline = SystemClock.elapsedRealtime() + 1_200
+        while (muted != block && SystemClock.elapsedRealtime() < deadline) {
+            delay(150)
+            muted = micMuted(ctx)
+        }
+        val toggle = PrivacyParse.sensorToggle(sensorDump(), "MICROPHONE")
+        PrivacyLog.add(ctx, "麦克风：隐私开关=${toggle ?: "?"}，系统麦克风静音=$muted，用户 $users")
+        if (toggle != null && toggle != block) {
+            setWanted(ctx, Shield.MIC, !block)
+            return Result(false, "系统没有${if (block) "打开" else "关闭"}麦克风隐私开关")
+        }
+        return if (block) {
+            setNote(ctx, Shield.MIC, if (muted) "已断开" else "已断开（通话未静音）")
+            Result(true, if (muted) "麦克风已断开：所有应用和通话都收不到声音" else "麦克风已对所有应用断开，但系统没有同步静音通话（日志里有详情）")
+        } else {
+            setNote(ctx, Shield.MIC, null)
+            Result(true, if (muted) "麦克风已恢复（系统仍是静音状态，可能是通话里按了静音）" else "麦克风已恢复")
+        }
+    }
+
+    // --- cameras ----------------------------------------------------------------------------------
+
+    private suspend fun camera(ctx: Context, block: Boolean): Result {
+        val users = users()
+        if (block) {
+            sensorPrivacy("camera", true, users).let { if (!it.ok) return it }
+            setWanted(ctx, Shield.CAMERA, true)
+            val hals = findHals()
+            if (hals.isEmpty()) {
+                setNote(ctx, Shield.CAMERA, "已遮黑（没找到相机服务）")
+                flag("camera", "")
+                return Result(true, "摄像头已遮黑（应用只能拿到黑画面），但没找到相机服务，没能彻底断流")
+            }
+            sp(ctx).edit().putString("camera_hals", hals.joinToString(" ")).apply()
+            flag("camera", hals.joinToString("\n"))
+            return cutCameras(ctx, hals, reason = "断开")
+        }
+        // restore: no longer wanted first, so the watch doesn't stop the HAL as it comes back
+        setWanted(ctx, Shield.CAMERA, false)
+        withContext(Dispatchers.Main) { PrivacyWatch.sync(ctx) }
+        flag("camera", null)
+        val hals = savedHals(ctx).ifEmpty { findHals() }
+        if (hals.isNotEmpty()) {
+            RootShell.run(hals.joinToString("; ") { "setprop ctl.start ${RootShell.q(it)}" }, 5_000)
+            waitSvc(hals, "running", 4_000)
+        }
+        var back = waitCameras(ctx, present = true, timeoutMs = 6_000)
+        if (!back && hals.isNotEmpty()) {
+            PrivacyLog.add(ctx, "摄像头：相机服务启动后 6 秒还没有相机，重启 cameraserver")
+            RootShell.run("setprop ctl.restart cameraserver", 5_000)
+            back = waitCameras(ctx, present = true, timeoutMs = 6_000)
+        }
+        val off = sensorPrivacy("camera", false, users)
+        setNote(ctx, Shield.CAMERA, null)
+        return when {
+            !off.ok -> Result(false, "相机服务已恢复，但隐私开关没关掉：${off.message}")
+            back -> Result(true, "摄像头已恢复")
+            else -> Result(false, "相机服务已启动，但系统里还没有出现相机，稍等或重启手机")
+        }
+    }
+
+    /**
+     * Stops the camera HAL once no camera is open. A camera in use is first released through
+     * cameraserver (its holder's uid is marked idle: the normal close path); if it is still open
+     * after a moment, the cut-off waits for [PrivacyWatch] to see it closed.
+     */
+    private suspend fun cutCameras(ctx: Context, hals: List<String>, reason: String): Result {
+        var idled = emptyList<String>()
+        if (CameraUse.openIds(ctx).isNotEmpty()) {
+            idled = PrivacyParse.cameraClients(RootShell.run("dumpsys media.camera", 8_000).out).filter { it != ctx.packageName }
+            if (idled.isNotEmpty()) RootShell.run(idled.joinToString("; ") { "cmd media.camera set-uid-state $it idle" }, 6_000)
+            val closed = CameraUse.waitAllClosed(ctx, 2_500)
+            PrivacyLog.add(ctx, "摄像头：有应用正在用相机（${idled.joinToString().ifEmpty { "未知" }}），${if (closed) "已让它正常关闭" else "2.5 秒内没有关闭"}")
+            if (!closed) {
+                resetUid(idled)
+                setNote(ctx, Shield.CAMERA, "已遮黑·相机关闭后断流")
+                return Result(true, "摄像头已遮黑；有应用正占着相机，它一关闭就自动断流")
+            }
+        }
+        RootShell.run(hals.joinToString("; ") { "setprop ctl.stop ${RootShell.q(it)}" }, 5_000)
+        val stopped = waitSvc(hals, "stopped", 3_000)
+        // the idle mark kept the app from reopening the camera until the HAL was gone
+        resetUid(idled)
+        val gone = waitCameras(ctx, present = false, timeoutMs = 2_500)
+        PrivacyLog.add(ctx, "摄像头：$reason，停止 ${hals.joinToString()} → ${if (stopped) "已停止" else "未确认停止"}，系统里的相机${if (gone) "已消失" else "还在"}")
+        return if (stopped && gone) {
+            setNote(ctx, Shield.CAMERA, "已断流")
+            Result(true, "摄像头已断流：相机服务已停止，任何应用都用不了前后摄像头（控制中心的手电筒也暂时不可用）")
+        } else {
+            setNote(ctx, Shield.CAMERA, "已遮黑（相机服务未停）")
+            Result(false, "摄像头已遮黑，但相机服务没有停下来（日志里有详情）")
+        }
+    }
+
+    private suspend fun resetUid(pkgs: List<String>) {
+        if (pkgs.isNotEmpty()) RootShell.run(pkgs.joinToString("; ") { "cmd media.camera reset-uid-state $it" }, 6_000)
+    }
+
+    private fun savedHals(ctx: Context) = sp(ctx).getString("camera_hals", null).orEmpty().split(' ').filter { it.isNotBlank() }
+
+    private suspend fun findHals(): List<String> = PrivacyParse.cameraHals(RootShell.run("getprop | grep '^\\[init\\.svc\\.'", 6_000).out)
+
+    private suspend fun svcStates(hals: List<String>): Map<String, String> {
+        val out = RootShell.run(hals.joinToString("; ") { "echo \"$it=$(getprop init.svc.$it)\"" }, 5_000).out
+        return PrivacyParse.keyValues(out)
+    }
+
+    /** waits until every service in [hals] is [state]; true when they all are */
+    private suspend fun waitSvc(hals: List<String>, state: String, timeoutMs: Long): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val st = svcStates(hals)
+            if (hals.all { st[it] == state }) return true
+            if (SystemClock.elapsedRealtime() > end) return false
+            delay(150)
+        }
+    }
+
+    private fun cameraIds(ctx: Context): List<String> =
+        runCatching { ctx.getSystemService(CameraManager::class.java)?.cameraIdList?.toList() }.getOrNull().orEmpty()
+
+    private suspend fun waitCameras(ctx: Context, present: Boolean, timeoutMs: Long): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            if (withContext(Dispatchers.IO) { cameraIds(ctx) }.isNotEmpty() == present) return true
+            if (SystemClock.elapsedRealtime() > end) return false
+            delay(200)
+        }
+    }
+
+    private val restops = ArrayDeque<Long>()
+
+    /**
+     * From [PrivacyWatch]: cameras became available while cut off. Either the camera that kept the
+     * cut-off waiting was closed, or something started the HAL again: stop it (again). Restarts are
+     * fought at most 3 times in 10 minutes, then left alone (the privacy toggle still blacks out
+     * every camera) — no tug-of-war with the system.
+     */
+    suspend fun onCamerasAvailable(ctx: Context) {
+        val app = ctx.applicationContext
+        mutex.withLock {
+            if (!wanted(app, Shield.CAMERA) || busy.containsKey(Shield.CAMERA)) return
+            val hals = savedHals(app)
+            if (hals.isEmpty()) return
+            val running = svcStates(hals).filterValues { it == "running" || it == "restarting" }.keys
+            if (running.isEmpty()) return
+            if (CameraUse.openIds(app).isNotEmpty()) return // in use: wait for it to close (next callback)
+            val pending = note(app, Shield.CAMERA)?.contains("相机关闭后") == true
+            if (!pending) {
+                val now = SystemClock.elapsedRealtime()
+                while (restops.isNotEmpty() && now - restops.first() > 600_000) restops.removeFirst()
+                if (restops.size >= 3) {
+                    if (note(app, Shield.CAMERA) != STOP_FIGHTING) {
+                        setNote(app, Shield.CAMERA, STOP_FIGHTING)
+                        PrivacyLog.add(app, "摄像头：相机服务 10 分钟内被拉起 3 次以上，不再停止它（隐私开关仍让所有相机只有黑画面）")
+                        PrivacyWatch.toast(app, "相机服务反复被系统拉起，已停止对抗：摄像头仍然只有黑画面")
+                    }
+                    return
+                }
+                restops.addLast(now)
+                PrivacyLog.add(app, "摄像头：相机服务被重新拉起（${running.joinToString()}），再次停止")
+            }
+            cutCameras(app, hals, reason = if (pending) "相机已关闭，继续断流" else "被拉起后再次断流")
+        }
+    }
+
+    private const val STOP_FIGHTING = "已遮黑（相机服务被反复拉起）"
+
+    // --- location ---------------------------------------------------------------------------------
+
+    private suspend fun location(ctx: Context, block: Boolean, keepLocationOn: Boolean): Result {
+        val users = users()
+        val sp = sp(ctx)
+        if (block) {
+            if (sp.getString("loc_snapshot", null) == null) {
+                val kv = PrivacyParse.keyValues(RootShell.run(GLOBALS.joinToString("; ") { "echo \"$it=$(settings get global $it)\"" }, 6_000).out)
+                val snap = JSONObject().put("location", locationOn(ctx))
+                for (k in GLOBALS) snap.put(k, kv[k] ?: "null")
+                sp.edit().putString("loc_snapshot", snap.toString()).apply()
+                PrivacyLog.add(ctx, "定位：深禁前 $snap")
+            }
+            setWanted(ctx, Shield.LOCATION, true)
+            flag("location", "1")
+            val cmd = users.joinToString("; ") { "cmd location set-location-enabled --user $it false" } + "; " +
+                GLOBALS.joinToString("; ") { "settings put global $it 0" }
+            RootShell.run(cmd, 10_000)
+            val end = SystemClock.elapsedRealtime() + 1_500
+            while (locationOn(ctx) && SystemClock.elapsedRealtime() < end) delay(150)
+            if (locationOn(ctx)) return Result(false, "系统没有关闭定位").also { setNote(ctx, Shield.LOCATION, "定位没关掉") }
+            setNote(ctx, Shield.LOCATION, "已深度关闭")
+            return Result(true, "定位已深度关闭：定位服务、WLAN / 蓝牙后台扫描和辅助定位都已关闭（紧急呼叫时系统仍能定位）")
+        }
+        setWanted(ctx, Shield.LOCATION, false)
+        withContext(Dispatchers.Main) { PrivacyWatch.sync(ctx) }
+        flag("location", null)
+        val snap = sp.getString("loc_snapshot", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val now = PrivacyParse.keyValues(RootShell.run(GLOBALS.joinToString("; ") { "echo \"$it=$(settings get global $it)\"" }, 6_000).out)
+        val restore = ArrayList<String>()
+        for (k in GLOBALS) {
+            val was = snap?.optString(k, "null") ?: continue
+            // only what is still the way deep-off left it: someone else's change since then stays
+            if (now[k] != "0" || was == "0") continue
+            restore += if (was == "null" || was.isEmpty()) "settings delete global $k" else "settings put global $k ${RootShell.q(was)}"
+        }
+        val turnOn = !keepLocationOn && snap?.optBoolean("location", false) == true && !locationOn(ctx)
+        if (turnOn) restore += users.map { "cmd location set-location-enabled --user $it true" }
+        if (restore.isNotEmpty()) RootShell.run(restore.joinToString("; "), 10_000)
+        sp.edit().remove("loc_snapshot").apply()
+        setNote(ctx, Shield.LOCATION, null)
+        PrivacyLog.add(ctx, "定位：恢复 ${restore.size} 项（${restore.joinToString(" | ")}）")
+        return Result(true, if (turnOn) "定位已恢复（已重新打开定位）" else "定位深禁已解除（后台扫描等已恢复到深禁前的样子）")
+    }
+
+    private val locFixes = ArrayDeque<Long>()
+
+    /**
+     * From [PrivacyWatch]: something turned location (or a scan setting) back on during deep-off.
+     * By default it is turned off again (查找设备 and the like can switch it on remotely); with the
+     * option off, someone switching location on ends deep-off instead. At most 6 times in 10 min.
+     */
+    suspend fun onLocationChanged(ctx: Context) {
+        val app = ctx.applicationContext
+        mutex.withLock {
+            if (!wanted(app, Shield.LOCATION) || busy.containsKey(Shield.LOCATION)) return
+            val enforce = androidx.preference.PreferenceManager.getDefaultSharedPreferences(app).getBoolean(KEY_LOC_ENFORCE, true)
+            val on = locationOn(app)
+            val kv = PrivacyParse.keyValues(RootShell.run(GLOBALS.joinToString("; ") { "echo \"$it=$(settings get global $it)\"" }, 6_000).out)
+            val scans = GLOBALS.filter { kv[it] != null && kv[it] != "0" }
+            if (!on && scans.isEmpty()) return
+            if (on && !enforce) {
+                PrivacyLog.add(app, "定位：被打开，按设置退出深禁")
+                location(app, false, keepLocationOn = true)
+                PrivacyWatch.toast(app, "定位被打开，已退出定位深禁")
+                return
+            }
+            val now = SystemClock.elapsedRealtime()
+            while (locFixes.isNotEmpty() && now - locFixes.first() > 600_000) locFixes.removeFirst()
+            if (locFixes.size >= 6) {
+                if (note(app, Shield.LOCATION) != "被反复打开，已停止对抗") {
+                    setNote(app, Shield.LOCATION, "被反复打开，已停止对抗")
+                    PrivacyLog.add(app, "定位：10 分钟内被打开 6 次以上，不再关回")
+                }
+                return
+            }
+            locFixes.addLast(now)
+            val users = users()
+            val cmd = buildList {
+                if (on) addAll(users.map { "cmd location set-location-enabled --user $it false" })
+                addAll(scans.map { "settings put global $it 0" })
+            }.joinToString("; ")
+            RootShell.run(cmd, 10_000)
+            PrivacyLog.add(app, "定位：深禁期间被打开（定位=$on，扫描=${scans.joinToString()}），已关回")
+            if (on) PrivacyWatch.toast(app, "定位深禁中，已重新关闭定位（在控制中心点「定位深禁」解除）")
+        }
+    }
+
+    // --- boot / process start ---------------------------------------------------------------------
+
+    /**
+     * After boot or a process start: put back what should be in force. The camera HAL starts with
+     * the phone (the boot script normally stopped it already); microphone and location settings
+     * persist by themselves and are only checked.
+     */
+    suspend fun reconcile(ctx: Context, reason: String) {
+        val app = ctx.applicationContext
+        if (!anyWanted(app)) {
+            runCatching { syncBootScript(app) }
+            return
+        }
+        if (!RootShell.available()) return
+        runCatching { syncBootScript(app) }
+        if (wanted(app, Shield.CAMERA)) {
+            val hals = savedHals(app)
+            if (hals.isNotEmpty() && svcStates(hals).values.any { it == "running" }) {
+                PrivacyLog.add(app, "摄像头：$reason 后相机服务在运行，断流")
+                mutex.withLock { if (wanted(app, Shield.CAMERA)) cutCameras(app, hals, reason) }
+            } else if (hals.isNotEmpty() && note(app, Shield.CAMERA) == null) {
+                setNote(app, Shield.CAMERA, "已断流")
+            }
+        }
+        if (wanted(app, Shield.MIC)) {
+            val toggle = PrivacyParse.sensorToggle(sensorDump(), "MICROPHONE")
+            if (toggle == false) {
+                setNote(app, Shield.MIC, "系统已解除（点一下重新断开）")
+                PrivacyLog.add(app, "麦克风：$reason 后发现隐私开关已关闭（被系统或设置改动）")
+            }
+        }
+        if (wanted(app, Shield.LOCATION)) onLocationChanged(app)
+        bump()
+    }
+
+    // --- root-side flags and the boot script ------------------------------------------------------
+
+    /** writes (content) or removes (null) a flag file for the boot script */
+    private suspend fun flag(name: String, content: String?) {
+        val path = "$FLAG_DIR/$name"
+        if (content == null) RootShell.run("rm -f $path", 5_000)
+        else RootShell.run("mkdir -p $FLAG_DIR && printf '%s\\n' ${RootShell.q(content)} > $path", 5_000)
+    }
+
+    /** installs the boot script while any shield is on, removes it (and the flags) when none is */
+    private suspend fun syncBootScript(ctx: Context) {
+        if (anyWanted(ctx)) {
+            val script = bootScript(ctx.packageName)
+            val have = RootShell.run("cat $BOOT_SCRIPT 2>/dev/null", 5_000).out
+            if (have.trim() != script.trim()) {
+                RootShell.run(
+                    "mkdir -p $BOOT_DIR && printf '%s\\n' ${RootShell.q(script)} > $BOOT_SCRIPT.tmp && " +
+                        "chmod 0755 $BOOT_SCRIPT.tmp && mv -f $BOOT_SCRIPT.tmp $BOOT_SCRIPT",
+                    5_000,
+                )
+            }
+        } else {
+            RootShell.run("rm -f $BOOT_SCRIPT; rm -rf $FLAG_DIR", 5_000)
+        }
+    }
+
+    /**
+     * Runs as root after every boot (KernelSU general script): stops the camera HAL again while
+     * the cut-off is on. If the app has been uninstalled, it undoes the shields instead (there
+     * would be no UI left to do it) and deletes itself.
+     */
+    internal fun bootScript(pkg: String): String = """
+#!/system/bin/sh
+# 由「助手」($pkg) 安装：摄像头断流在重启后继续有效。在助手里解除全部断流后会自动删除。
+D=$FLAG_DIR
+[ -d "${'$'}D" ] || exit 0
+users() { pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9]*\):.*/\1/p'; }
+set -- /data/app/*/$pkg-*
+if [ ! -e "${'$'}1" ]; then
+    # 助手已卸载：撤销它做过的屏蔽，然后删除自己
+    for u in ${'$'}(users); do
+        [ -f "${'$'}D/camera" ] && cmd sensor_privacy disable "${'$'}u" camera
+        [ -f "${'$'}D/mic" ] && cmd sensor_privacy disable "${'$'}u" microphone
+    done
+    rm -rf /data/adb/assistant/privacy
+    rm -f "${'$'}0"
+    exit 0
+fi
+[ -f "${'$'}D/camera" ] || exit 0
+for s in ${'$'}(cat "${'$'}D/camera"); do
+    setprop ctl.stop "${'$'}s"
+done
+echo "${'$'}(date '+%m-%d %H:%M:%S') boot: stopped ${'$'}(tr '\n' ' ' < "${'$'}D/camera")" >> "${'$'}D/boot.log"
+""".trimStart()
+}
+
+/**
+ * Which cameras are open right now, through the public availability callback: it reports every
+ * camera's state right after registering (available = closed), and changes from then on.
+ */
+object CameraUse {
+    private val main = Handler(Looper.getMainLooper())
+
+    /** ids of the cameras that are open; empty when none is (or there are no cameras) */
+    suspend fun openIds(ctx: Context): Set<String> = watch(ctx, 250) { false }
+
+    /** waits up to [timeoutMs] for every camera to be closed */
+    suspend fun waitAllClosed(ctx: Context, timeoutMs: Long): Boolean = watch(ctx, timeoutMs) { it.isEmpty() }.isEmpty()
+
+    /** collects the open set for at most [ms], or until [done] says it may stop early */
+    private suspend fun watch(ctx: Context, ms: Long, done: (Set<String>) -> Boolean): Set<String> {
+        val cm = ctx.getSystemService(CameraManager::class.java) ?: return emptySet()
+        val open = java.util.Collections.synchronizedSet(HashSet<String>())
+        var registered: CameraManager.AvailabilityCallback? = null
+        try {
+            withTimeoutOrNull(ms) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val check = Runnable { if (cont.isActive && done(open.toSet())) cont.resume(Unit) }
+                    val cb = object : CameraManager.AvailabilityCallback() {
+                        override fun onCameraAvailable(cameraId: String) {
+                            open.remove(cameraId)
+                            // the initial burst arrives right after registering: decide a moment later
+                            main.postDelayed(check, 120)
+                        }
+
+                        override fun onCameraUnavailable(cameraId: String) {
+                            open.add(cameraId)
+                        }
+                    }
+                    registered = cb
+                    runCatching { cm.registerAvailabilityCallback(cb, main) }
+                    // no cameras at all (HAL stopped): nothing will ever be reported
+                    main.postDelayed(check, 200)
+                }
+            }
+        } finally {
+            registered?.let { cb -> runCatching { cm.unregisterAvailabilityCallback(cb) } }
+        }
+        return open.toSet()
+    }
+}
+

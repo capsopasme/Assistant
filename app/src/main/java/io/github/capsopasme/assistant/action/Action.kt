@@ -39,7 +39,11 @@ enum class SwitchTarget(val label: String, val toolName: String) {
     AUTO_ROTATE("自动旋转", "auto_rotate"),
     NFC("NFC", "nfc"),
     /** MineReality VPN（capsopasme/MineReality） */
-    VPN("VPN", "vpn");
+    VPN("VPN", "vpn"),
+    /** the microphone shield (on = the microphone is usable, off = cut off; see PrivacyGuard) */
+    MICROPHONE("麦克风", "microphone"),
+    /** the camera shield (on = cameras usable, off = cut off); "打开相机" still opens the camera app */
+    CAMERA("摄像头", "camera");
 
     companion object {
         fun fromTool(name: String): SwitchTarget? = entries.firstOrNull { it.toolName == name.trim().lowercase() }

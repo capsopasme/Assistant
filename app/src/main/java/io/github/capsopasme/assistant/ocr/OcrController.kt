@@ -65,7 +65,7 @@ class OcrController(
             val found = OcrEngine.detect(context, shot)
             view.scanningDone()
             if (found.isEmpty()) {
-                view.showMessage(if (OcrEngine.lastAllBlack) "这个页面禁止截屏（例如密码、支付页面）" else "没有识别到文字")
+                view.showMessage(if (ScreenContent.looksSecure(shot)) "这个页面禁止截屏（例如密码、支付页面）" else "没有识别到文字")
                 delay(1300)
                 view.close()
                 return

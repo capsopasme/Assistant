@@ -11,6 +11,7 @@ import io.github.capsopasme.assistant.action.TravelMode
 import io.github.capsopasme.assistant.memory.MemoryParser
 import io.github.capsopasme.assistant.memory.MemoryStore
 import io.github.capsopasme.assistant.screen.ScreenContent
+import io.github.capsopasme.assistant.screen.ScreenIntent
 import io.github.capsopasme.assistant.share.Attachment
 import io.github.capsopasme.assistant.util.Prefs
 import kotlinx.coroutines.CancellationException
@@ -30,10 +31,12 @@ typealias ScreenSource = suspend () -> ScreenContent?
  * One request to the model with the phone's tools: the model answers, or calls tools which are
  * executed and reported back, for a few rounds at most.
  *
- * Context sent with every request, in this order (so that the unchanging part stays a prefix and
- * hits DeepSeek's context cache): the system prompt with the user's memories, files the user
- * shared (pinned: never trimmed away by the history limit), the screen the user asked about
- * (pinned likewise), the recent exchanges, and the new request.
+ * Context sent with every request, in this order, so that everything before the new request stays
+ * byte-for-byte the same between requests and hits DeepSeek's context cache: the system prompt
+ * with the user's memories (no clock in it), files the user shared (pinned: never trimmed away by
+ * the history limit), the screen the user looked at (pinned likewise), the recent exchanges, and
+ * the new request. The current time is written into each user message when it is made and stays
+ * in the history exactly like that, so resending the history never changes the prefix.
  */
 class Agent(private val context: Context, private val executor: ActionExecutor) {
 
@@ -44,7 +47,11 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
     private val prefs = Prefs.get(context)
     private val memory = MemoryStore.get(context)
 
-    suspend fun run(userText: String, screen: ScreenSource?, onStep: (String) -> Unit): Outcome {
+    /**
+     * @param lookedNow the panel took a screenshot for this very request just before (pinned): the
+     *        model's read_screen then gets that one instead of a second screenshot
+     */
+    suspend fun run(userText: String, screen: ScreenSource?, lookedNow: Boolean = false, onStep: (String) -> Unit): Outcome {
         val provider = prefs.provider
         val images = provider.supportsImages
         val client = LlmClient(provider, prefs.apiKey(provider), prefs.model(provider), prefs.baseUrl(provider))
@@ -56,8 +63,8 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
             messages.put(JSONObject().put("role", "assistant").put("content", "好的，这些内容我已经看过了。"))
         }
         History.screen?.let { sc ->
-            messages.put(JSONObject().put("role", "user").put("content", screenContent(sc, images, "这是我刚才看着的屏幕。")))
-            messages.put(JSONObject().put("role", "assistant").put("content", "好的，我看到了你的屏幕。"))
+            messages.put(JSONObject().put("role", "user").put("content", screenContent(sc, images, pinnedLead(sc))))
+            messages.put(JSONObject().put("role", "assistant").put("content", PINNED_ACK))
         }
         for (m in History.snapshot()) messages.put(m)
         // This exchange goes into the history only once it is complete. A request cut short (the
@@ -68,9 +75,14 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
             messages.put(m)
             turn += m
         }
-        add(JSONObject().put("role", "user").put("content", userText))
+        add(JSONObject().put("role", "user").put("content", stamp(userText)))
         // summaries of documents and screens need room
         val maxTokens = if (History.files != null || History.screen != null) 2048 else 1024
+        // the screen is looked at once per request at most, and not again right after the panel
+        // already looked at it for this request (the model sometimes asks anyway: "这个" in the
+        // request, or nothing readable in the picture)
+        val fresh = ScreenIntent.wantsFresh(userText)
+        var lookedThisRun = lookedNow && History.screen != null
 
         val results = mutableListOf<ActionResult>()
         repeat(MAX_ROUNDS) {
@@ -87,12 +99,24 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                 when (call.name) {
                     "read_screen" -> {
                         needsModel = true
-                        onStep("看屏幕")
-                        val sc = try { screen?.invoke() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                        val content: Any = when {
-                            sc == null -> JSONObject().put("ok", false).put("message", "现在看不了屏幕（锁屏、没有 root 或不是默认助理）").toString()
-                            images && sc.jpeg != null -> screenContent(sc, true, "屏幕内容：")
-                            else -> sc.describe()
+                        val pinned = History.screen
+                        val reuse = pinned != null && (lookedThisRun ||
+                            (!fresh && SystemClock.elapsedRealtime() - pinned.at < READ_SCREEN_REUSE_MS))
+                        val content: Any = if (reuse) {
+                            JSONObject().put("ok", true).put(
+                                "message",
+                                "截图已经在上面的对话里（${pinned!!.timeText()} 截取，就是用户现在看着的画面）。" +
+                                    "请直接根据那张截图和识别出的文字回答，不要再调用 read_screen。",
+                            ).toString()
+                        } else {
+                            onStep("看屏幕")
+                            val sc = try { screen?.invoke() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                            if (sc != null) lookedThisRun = true
+                            when {
+                                sc == null -> JSONObject().put("ok", false).put("message", "现在看不了屏幕（锁屏、没有 root 或不是默认助理）").toString()
+                                images && sc.jpeg != null -> screenContent(sc, true, "屏幕内容（${sc.timeText()} 截取）：")
+                                else -> sc.describe()
+                            }
                         }
                         add(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", content))
                         continue
@@ -124,7 +148,9 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                 return Outcome(reply.text, results.filter { it.ok })
             }
         }
-        turn += JSONObject().put("role", "assistant").put("content", results.joinToString("；") { it.message })
+        // out of rounds (the model kept calling tools): close the exchange so the history stays valid
+        val summary = results.joinToString("；") { it.message }.ifEmpty { "（没有得到回答）" }
+        turn += JSONObject().put("role", "assistant").put("content", summary)
         History.commit(turn)
         return Outcome(null, results)
     }
@@ -161,6 +187,8 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
     private fun screenContent(sc: ScreenContent, images: Boolean, lead: String): Any =
         parts(lead + "\n" + sc.describe(), if (images) listOfNotNull(sc.dataUrl()) else emptyList())
 
+    private fun pinnedLead(sc: ScreenContent) = "这是我手机屏幕的截图（${sc.timeText()} 截取，就是我说「这个」「屏幕上」时指的画面）。"
+
     private fun filesContent(files: List<Attachment>, images: Boolean): Any {
         val sb = StringBuilder("我分享给你下面这些内容，接下来的问题基于它们：\n")
         val urls = ArrayList<String>()
@@ -176,12 +204,15 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
         return parts(sb.toString(), urls)
     }
 
-    /** The time goes last: everything before it stays the same between requests (prompt cache). */
+    /** The request with the time it was made, written once and kept like that in the history. */
+    private fun stamp(userText: String): String =
+        "［" + SimpleDateFormat("M月d日 EEEE HH:mm", Locale.CHINA).format(Date()) + "］" + userText
+
+    /** Nothing in here changes from one request to the next (prompt cache), unless memories do. */
     private fun systemPrompt(userText: String): String {
-        val now = Date()
-        val date = SimpleDateFormat("yyyy年M月d日 EEEE HH:mm", Locale.CHINA).format(now)
+        val year = Calendar.getInstance().get(Calendar.YEAR)
         return """
-你是运行在用户手机（小米13，HyperOS 3，已 root）上的私人助手，用户通过文字或语音转文字向你下指令。
+你是运行在用户手机（小米13，HyperOS 3，已 root）上的私人助手，用户通过文字或语音转文字向你下指令。每条用户消息开头的［］里是他发这条消息的时间（今年是 $year 年），回答涉及“现在”“今天”时以最后一条用户消息的时间为准。
 
 规则：
 - 凡是手机能做的操作（闹钟、倒计时、打电话、导航、打开应用、放音乐、系统开关、音量、亮度、网页搜索），必须调用工具去做，不要只回答“好的”。一句话里有多个操作就在同一次回复里一起调用多个工具。
@@ -189,14 +220,13 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
 - 闹钟用 24 小时制；“明早七点”就是 7:00；相对时间（“二十分钟后”）用倒计时。
 - 工具返回失败或给出候选（candidates）时：能确定就重新调用一次，不能确定就简短地问用户。
 - 做不到的事（例如在微信里发消息、点外卖）直接说明做不到，不要假装完成。
-- 用户说“这个”“这段”“屏幕上”“这页”等指代他正看着的内容、而对话里还没有屏幕内容时，调用 read_screen 看屏幕。屏幕内容来自截图和本机文字识别：看不清、没识别到的就直说，绝不编造屏幕上没有的内容。
+- 屏幕：用户说“这个”“这段”“屏幕上”“这页”“这是什么”等指代他正看着的内容时，如果对话里已经有屏幕截图，就直接看那张截图回答——即使本机没有识别出文字（相机取景、照片、图标都是这样），也不要再调用 read_screen；只有对话里还没有截图，或者用户明确说“再看一下”“刷新”时才调用 read_screen。屏幕内容来自截图和本机文字识别：看不清的就直说，绝不编造屏幕上没有的内容。
 - 用户分享了文件时，文件内容在对话开头，回答以文件内容为准。
 - 记忆：用户明确要你记住某件事时调用 remember（subject 用两三个字概括主题，content 写完整的原话），要你忘掉时调用 forget。不要主动记住用户没要求记的事。下面列出的是用户让你记住的事，相关时直接引用并说是什么时候记的。
 - 回答问题用简体中文，简洁直接，一般不超过 150 字；总结文件或屏幕内容时可以长一些，但要分点、精炼。不要用 Markdown 标题和表格。
 - 语音转写可能有同音错字，按最合理的意思理解。
 
 ${memoryBlock(userText)}
-现在是 $date。
 """.trim()
     }
 
@@ -215,7 +245,7 @@ ${memoryBlock(userText)}
     /** Pins files the user shared: sent with every request until replaced (or after a long idle). */
     fun pinFiles(files: List<Attachment>) = History.pinFiles(files)
 
-    /** Pins the screen the user asked about. */
+    /** Pins the screen the user asked about (the newest look replaces any earlier one). */
     fun pinScreen(sc: ScreenContent) = History.pinScreen(sc)
 
     val pinnedScreen: ScreenContent? get() = History.screen
@@ -249,10 +279,13 @@ ${memoryBlock(userText)}
             lastUse = SystemClock.elapsedRealtime()
         }
 
-        /** Adds one complete exchange (user message … final assistant message). */
+        /**
+         * Adds one complete exchange (user message … final assistant message). Screenshots are
+         * never kept in the history: the newest one is pinned (see [pinScreen]) and sent once, in
+         * front of the history, so a follow-up doesn't carry the same picture twice.
+         */
         @Synchronized fun commit(turn: List<JSONObject>) {
-            // a screenshot returned by read_screen earlier is not sent again: only the newest stays
-            if (turn.any { hasImage(it) }) for (m in messages) stripImages(m)
+            for (m in turn) stripImages(m)
             messages += turn
             lastUse = SystemClock.elapsedRealtime()
             // trim from the front, always restarting at a user message so tool replies keep their calls
@@ -261,11 +294,6 @@ ${memoryBlock(userText)}
                 while (i < messages.size && messages[i].optString("role") != "user") i++
                 if (i < messages.size) messages.subList(0, i).clear()
             }
-        }
-
-        private fun hasImage(m: JSONObject): Boolean {
-            val c = m.opt("content") as? JSONArray ?: return false
-            return (0 until c.length()).any { c.optJSONObject(it)?.optString("type") == "image_url" }
         }
 
         private fun stripImages(m: JSONObject) {
@@ -277,8 +305,13 @@ ${memoryBlock(userText)}
                 if (part.optString("type") == "image_url") dropped = true else kept.put(part)
             }
             if (!dropped) return
-            kept.put(JSONObject().put("type", "text").put("text", "（之前的截图已省略）"))
-            m.put("content", kept)
+            kept.put(JSONObject().put("type", "text").put("text", "（截图已移到对话开头）"))
+            // a tool message carries plain text in every service's format
+            if (m.optString("role") == "tool") {
+                m.put("content", (0 until kept.length()).joinToString("\n") { kept.optJSONObject(it)?.optString("text").orEmpty() })
+            } else {
+                m.put("content", kept)
+            }
         }
 
         @Synchronized fun dropScreenOlderThan(ms: Long) {
@@ -301,6 +334,9 @@ ${memoryBlock(userText)}
 
     companion object {
         private const val MAX_ROUNDS = 4
+        /** a screen looked at this recently is what the user means by "这个": no new screenshot */
+        private const val READ_SCREEN_REUSE_MS = 60_000L
+        private const val PINNED_ACK = "好的，我看到这张截图了，后面会直接根据它回答。"
     }
 }
 
@@ -354,7 +390,7 @@ object Tools {
                 .put("percent", int("目标亮度 1-100"))
                 .put("delta", int("相对调整，例如 +15 或 -15"))))
             .put(fn("web_search", "在浏览器里搜索网页（用户想自己看搜索结果时用）", JSONObject().put("query", str("搜索词")), listOf("query")))
-            .put(fn("read_screen", "看用户手机当前屏幕上的内容（截图 + 识别出的文字）。用户指代他正看着的东西（这个、这段、屏幕上、这页、这张图）且对话里还没有屏幕内容时调用", JSONObject()))
+            .put(fn("read_screen", "截取并查看用户手机当前屏幕（截图 + 本机识别出的文字）。只有对话里还没有屏幕截图时才调用；对话里已经有截图就直接看那张（没识别出文字也一样，例如相机取景、照片），用户明确说再看一下/刷新时才重新调用", JSONObject()))
             .put(fn("remember", "记住用户明确要求记住的事（长期保存在手机上）", JSONObject()
                 .put("subject", str("两三个字的主题，例如 车位、钥匙、生日"))
                 .put("content", str("要记住的完整内容，尽量用用户的原话")), listOf("content")))
