@@ -64,6 +64,22 @@ TRUTH_JS = r"""
 """
 
 
+FONT_DIRS = ["/usr/share/fonts/opentype/noto", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation"]
+
+
+def font_env(out):
+    """Only Noto CJK, DejaVu and Liberation, so a page lays out the same here and on CI (whatever
+    else a machine has installed changes the fallback fonts, line breaks and scroll positions)."""
+    dirs = [d for d in FONT_DIRS if os.path.isdir(d)]
+    if not dirs:
+        return {}
+    conf = out / "fonts.conf"
+    conf.write_text('<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig>'
+                    + "".join(f"<dir>{d}</dir>" for d in dirs)
+                    + f"<cachedir>{out / 'fontcache'}</cachedir></fontconfig>")
+    return {"FONTCONFIG_FILE": str(conf)}
+
+
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -75,7 +91,7 @@ async def main():
     out.mkdir(parents=True, exist_ok=True)
     cases = []
     async with async_playwright() as p:
-        kw = {"args": ["--no-sandbox", "--font-render-hinting=none"]}
+        kw = {"args": ["--no-sandbox", "--font-render-hinting=none"], "env": {**os.environ, **font_env(out)}}
         if a.chrome:
             kw["executable_path"] = a.chrome
         browser = await p.chromium.launch(**kw)
