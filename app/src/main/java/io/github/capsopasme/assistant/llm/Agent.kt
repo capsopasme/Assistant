@@ -105,7 +105,7 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                         val content: Any = if (reuse) {
                             JSONObject().put("ok", true).put(
                                 "message",
-                                "截图已经在上面的对话里（${pinned!!.timeText()} 截取，就是用户现在看着的画面）。" +
+                                "截图已经在上面的对话里（${pinned.timeText()} 截取，就是用户现在看着的画面）。" +
                                     "请直接根据那张截图和识别出的文字回答，不要再调用 read_screen。",
                             ).toString()
                         } else {
