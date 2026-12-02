@@ -2,12 +2,88 @@
 
 #include "text.h"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace oc {
 
-std::vector<Row> buildRows(const std::vector<Box>& boxes) {
+extern bool gMaskDebug;  // masker.cpp: traces for the host CLI
+
+namespace {
+
+struct Rgb { float r, g, b; };
+
+/** the dominant colour of a box (mean of its most common quantized colour): the background its text sits on */
+Rgb backgroundOf(const Image& im, const Box& b0) {
+    Box b = clampBox(b0, im.w, im.h);
+    struct Acc { int n = 0; long r = 0, g = 0, b = 0; };
+    std::unordered_map<uint32_t, Acc> count;
+    int stepX = std::max(1, b.w() / 48), stepY = std::max(1, b.h() / 12);
+    for (int y = b.t; y < b.b; y += stepY)
+        for (int x = b.l; x < b.r; x += stepX) {
+            const uint8_t* p = im.px + (size_t)y * im.stride + (size_t)x * 4;
+            Acc& a = count[(uint32_t)(p[0] >> 3) << 10 | (uint32_t)(p[1] >> 3) << 5 | (uint32_t)(p[2] >> 3)];
+            a.n++; a.r += p[0]; a.g += p[1]; a.b += p[2];
+        }
+    const Acc* best = nullptr;
+    for (auto& kv : count) if (!best || kv.second.n > best->n) best = &kv.second;
+    if (!best) return Rgb{255, 255, 255};
+    return Rgb{(float)best->r / best->n, (float)best->g / best->n, (float)best->b / best->n};
+}
+
+enum class Gap { Plain, Drawn, Apart };
+
+/**
+ * What lies between two fragments of one line (a left of b): plain background (a word space, or a
+ * table's gutter when wide), something drawn inside the line (an emoji, an icon, a block covering
+ * text), or a container boundary (the fragments sit on different backgrounds, or what is between
+ * them reaches well above and below the line: a bubble's edge and an avatar, two cards' gutter).
+ * The background is taken from both fragments and blended across, which follows a gradient.
+ */
+Gap gapBetween(const Image& im, const Box& a, const Box& b) {
+    const int x0 = std::max(0, a.r), x1 = std::min(im.w, b.l);
+    const int t = std::max(a.t, b.t), bt = std::min(a.b, b.b);
+    const int y0 = std::max(0, t + (bt - t) / 4), y1 = std::min(im.h, bt - (bt - t) / 4);
+    if (x1 - x0 < 4 || y1 <= y0) return Gap::Plain;
+    const Rgb ba = backgroundOf(im, a), bb = backgroundOf(im, b);
+    if (std::max({std::abs(ba.r - bb.r), std::abs(ba.g - bb.g), std::abs(ba.b - bb.b)}) > 16) return Gap::Apart;
+    auto bgAt = [&](int x) {
+        float f = (float)(x - x0) / std::max(1, x1 - x0);
+        return Rgb{ba.r + (bb.r - ba.r) * f, ba.g + (bb.g - ba.g) * f, ba.b + (bb.b - ba.b) * f};
+    };
+    auto isBg = [&](int x, int y) {
+        Rgb c = bgAt(x);
+        const uint8_t* p = im.px + (size_t)y * im.stride + (size_t)x * 4;
+        return std::max({std::abs(p[0] - c.r), std::abs(p[1] - c.g), std::abs(p[2] - c.b)}) <= 12;
+    };
+    long plain = 0, total = 0;
+    int objX = -1, objCount = 0;
+    int stepX = std::max(1, (x1 - x0) / 64), stepY = std::max(1, (y1 - y0) / 8);
+    for (int x = x0; x < x1; x += stepX) {
+        int off = 0;
+        for (int y = y0; y < y1; y += stepY) {
+            bool bgPx = isBg(x, y);
+            plain += bgPx;
+            off += !bgPx;
+            total++;
+        }
+        if (off > objCount) { objCount = off; objX = x; }
+    }
+    if (total == 0 || plain >= 0.85 * total) return Gap::Plain;
+    // how far up and down the thing in between reaches, through its most covered column
+    const int h = std::max(1, bt - t), cy = (t + bt) / 2;
+    int up = cy, down = cy;
+    while (up > 0 && cy - up < 3 * h && !isBg(objX, up - 1)) up--;
+    while (down < im.h - 1 && down - cy < 3 * h && !isBg(objX, down + 1)) down++;
+    return (down - up) > 2.2f * h ? Gap::Apart : Gap::Drawn;
+}
+
+}  // namespace
+
+std::vector<Row> buildRows(const std::vector<Box>& boxes, const Image* im) {
     std::vector<int> order(boxes.size());
     for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
     std::sort(order.begin(), order.end(), [&](int a, int b) {
@@ -20,17 +96,40 @@ std::vector<Row> buildRows(const std::vector<Box>& boxes) {
         for (int k = (int)rows.size() - 1; k >= 0; k--) {
             Row& row = rows[k];
             if (row.box.b < b.t) continue;
-            const Box& last = boxes[row.parts.back()];
+            // boxes come by their top, so a fragment slightly higher on the right can come first:
+            // join on either side of the row
+            int hRow = 0;
+            for (int pi : row.parts) hRow = std::max(hRow, boxes[pi].h());
+            const bool right = b.l >= row.box.r - 0.8f * std::max(1, std::min(hRow, b.h()));
+            const bool left = !right && b.r <= row.box.l + 0.8f * std::max(1, std::min(hRow, b.h()));
+            if (!right && !left) continue;
+            int ni = row.parts.front();
+            for (int pi : row.parts)
+                if (right ? boxes[pi].r > boxes[ni].r : boxes[pi].l < boxes[ni].l) ni = pi;
+            const Box& last = boxes[ni];
             int hMin = std::max(1, std::min(last.h(), b.h()));
             int vOverlap = std::min(last.b, b.b) - std::max(last.t, b.t);
             if (vOverlap < 0.6f * hMin || std::max(last.h(), b.h()) > hMin * 1.5f) continue;
-            int gap = b.l - last.r;
+            int gap = right ? b.l - last.r : last.l - b.r;
             // detection boxes are grown ("unclipped"), so fragments of one line overlap a little; a
             // wider gap (a full-width space, "收件人：李雷　地址：…") still joins when the two sit on
             // one baseline at one size, table columns far apart do not
             bool sameLine = vOverlap >= 0.8f * hMin && std::max(last.h(), b.h()) <= hMin * 1.25f;
-            if (gap < -0.8f * hMin || gap > (sameLine ? 2.0f : 0.6f) * hMin) continue;
-            row.parts.push_back(i);
+            if (gap < -0.8f * hMin) continue;
+            if (gap > 0.6f * hMin) {
+                if (!sameLine) continue;
+                if (im) {
+                    // never across a container's edge; further than two characters only with
+                    // something drawn in between (an icon, an image, a block over part of the text)
+                    Gap g = gapBetween(*im, right ? last : b, right ? b : last);
+                    if (g == Gap::Apart) continue;
+                    if (gap > 2.0f * hMin && (g != Gap::Drawn || gap > 16 * hMin)) continue;
+                } else if (gap > 2.0f * hMin) {
+                    continue;
+                }
+            }
+            if (right) row.parts.push_back(i);
+            else row.parts.insert(row.parts.begin(), i);
             row.box = unionBox(row.box, b);
             joined = true;
             break;
@@ -52,10 +151,26 @@ struct Block {
 
 namespace {
 
-float emOf(const OcrLine& l) { return std::max(1.f, 0.72f * l.quad.height()); }
-
-/** centre of char i in px from the line's left end, and its estimated width */
+/** centre of char i in px from the line's left end */
 float charCentre(const OcrLine& l, int i) { return (l.rec.u0[i] + l.rec.u1[i]) / 2 * l.quad.width(); }
+
+/** the font size in px: the median spacing of neighbouring CJK characters, else from the box height */
+float emOf(const OcrLine& l) {
+    const auto& t = l.rec.text;
+    std::vector<float> d;
+    if (l.rec.u0.size() >= t.size())
+        for (size_t i = 0; i + 1 < t.size(); i++)
+            if (isCjkLike(t[i]) && isCjkLike(t[i + 1]) && !isBreakPunct(t[i]) && !isBreakPunct(t[i + 1]))
+                d.push_back(charCentre(l, (int)i + 1) - charCentre(l, (int)i));
+    if (d.size() >= 3) {
+        // character positions come in steps of the network's stride: a median, kept to a sane range
+        std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+        return std::clamp(d[d.size() / 2], 0.55f * l.quad.height(), 0.95f * l.quad.height());
+    }
+    return std::max(1.f, 0.72f * l.quad.height());
+}
+
+/** estimated width of char i */
 float charWidth(const OcrLine& l, int i) {
     char32_t c = l.rec.text[i];
     return isSpace(c) ? 0.3f * emOf(l) : isCjkLike(c) ? emOf(l) : 0.56f * emOf(l);
@@ -171,7 +286,7 @@ std::vector<Paragraph> buildParagraphs(const std::vector<OcrLine>& lines, const 
     std::vector<Box> boxes;
     boxes.reserve(lines.size());
     for (auto& l : lines) boxes.push_back(l.box);
-    std::vector<Row> rows = buildRows(boxes);
+    std::vector<Row> rows = buildRows(boxes, im);
     std::vector<Block> open;
     for (int ri = 0; ri < (int)rows.size(); ri++) {
         const Box& rb = rows[ri].box;
@@ -241,6 +356,10 @@ std::vector<Paragraph> buildParagraphs(const std::vector<OcrLine>& lines, const 
                             wrapped = room < 2.2f * em || (near && confirmed);
                         }
                     }
+                    if (gMaskDebug)
+                        std::fprintf(stderr, "wrap? '%s' | '%s': near=%d room=%.0f em=%.0f -> %s\n", toUtf8(lastWord(p.text)).c_str(),
+                                     toUtf8(t.substr(0, 4)).c_str(), near, im ? roomRight(*im, lines[prevFirst], P) : -1.f, em,
+                                     wrapped ? "wrapped" : "break");
                     if (!wrapped) sep = U'\n';
                     if (sep) { p.text.push_back(sep); p.map.push_back(CharRef{}); }
                 } else if (!p.text.empty() && pi > 0) {

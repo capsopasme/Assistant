@@ -1,8 +1,12 @@
 #include "codes.h"
 
+#include <cstdio>
+
 #include <ReadBarcode.h>
 
 namespace oc {
+
+extern bool gMaskDebug;  // masker.cpp: traces for the host CLI
 
 std::vector<uint8_t> luminance(const Image& im) {
     std::vector<uint8_t> lum((size_t)im.w * im.h);
@@ -291,6 +295,9 @@ std::vector<CodeRegion> finderFallback(const std::vector<uint8_t>& lum, int w, i
                     if (share < 0.2f || share > 0.75f) continue;
                     if (overlapsAny(known, out, box)) continue;
                     used[a] = used[b] = used[c] = true;
+                    if (gMaskDebug)
+                        std::fprintf(stderr, "code: 3 finders (%s) m=%.1f box %d,%d-%d,%d share %.2f\n", modules == &dark ? "dark" : "light", m,
+                                     box.l, box.t, box.r, box.b, share);
                     out.push_back(CodeRegion{box, false, false, true});
                 }
             }
@@ -311,6 +318,9 @@ std::vector<CodeRegion> finderFallback(const std::vector<uint8_t>& lum, int w, i
                 if (share < 0.2f || share > 0.75f) continue;
                 if (overlapsAny(known, out, box)) continue;
                 used[a] = used[b] = true;
+                if (gMaskDebug)
+                    std::fprintf(stderr, "code: 2 finders + timing (%s) m=%.1f L=%.0f box %d,%d-%d,%d share %.2f\n",
+                                 modules == &dark ? "dark" : "light", mod, L, box.l, box.t, box.r, box.b, share);
                 out.push_back(CodeRegion{box, false, false, true});
             }
         }
@@ -346,12 +356,20 @@ std::vector<CodeRegion> findCodes(const Image& im, const Cancel* cancel) {
         for (int i = 0; i < 4; i++) q.p[i] = Pt{(float)p[i].x, (float)p[i].y};
         Box box = q.bounds();
         bool linear = b.format() <= ZXing::BarcodeFormat::AllLinear;
+        if (gMaskDebug)
+            std::fprintf(stderr, "code: zxing %s valid=%d error='%s' at %d,%d-%d,%d\n", ZXing::ToString(b.format()).c_str(), b.isValid(),
+                         b.error().msg().c_str(), box.l, box.t, box.r, box.b);
         if (linear) {
             if (std::max(box.w(), box.h()) < 40) continue;
             box = linearExtent(lum.data(), im.w, im.h, box);
         } else {
             int side = std::max(box.w(), box.h());
             if (side < 12) continue;
+            // a symbol that did not decode: QR codes have their finder patterns to vouch for them;
+            // a small undecodable Data Matrix / Aztec / … is more likely a glyph's L or ring
+            bool qrFamily = b.format() == ZXing::BarcodeFormat::QRCode || b.format() == ZXing::BarcodeFormat::MicroQRCode ||
+                            b.format() == ZXing::BarcodeFormat::RMQRCode;
+            if (!b.isValid() && !qrFamily && side < 80) continue;
             int m = std::max(4, side / 25);
             box = inflate(box, m, m);
         }

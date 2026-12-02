@@ -27,7 +27,8 @@ struct Row {
     Box box;
 };
 
-std::vector<Row> buildRows(const std::vector<Box>& boxes);
+/** @param im the screenshot, when available: fragments of one line with something drawn between them join too */
+std::vector<Row> buildRows(const std::vector<Box>& boxes, const Image* im = nullptr);
 /**
  * @param im the screenshot, when available: soft wraps are then judged by whether the next row's
  *           first word could have fit after the previous row (room up to the container's edge)

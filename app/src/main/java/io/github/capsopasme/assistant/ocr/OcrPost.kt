@@ -73,17 +73,25 @@ object Layout {
             for (k in rows.indices.reversed()) {
                 val rb = rowBox[k]
                 if (rb.b < b.t) continue // entirely above this box
-                val last = boxes[rows[k].last()]
+                // boxes come by their top, so a fragment slightly higher on the right can come
+                // first: join on either side of the row
+                val hRow = rows[k].maxOf { boxes[it].h }
+                val tol = 0.8f * min(hRow, b.h).coerceAtLeast(1)
+                val right = b.l >= rb.r - tol
+                val left = !right && b.r <= rb.l + tol
+                if (!right && !left) continue
+                val near = if (right) rows[k].maxBy { boxes[it].r } else rows[k].minBy { boxes[it].l }
+                val last = boxes[near]
                 val hMin = min(last.h, b.h).coerceAtLeast(1)
                 val vOverlap = min(last.b, b.b) - max(last.t, b.t)
                 if (vOverlap < 0.6f * hMin || max(last.h, b.h) > hMin * 1.5f) continue
-                val gap = b.l - last.r
+                val gap = if (right) b.l - last.r else last.l - b.r
                 // detection boxes are grown ("unclipped"), so fragments of one line overlap a little;
                 // a wider gap (a full-width space) still joins on one baseline at one size, table
-                // columns far apart do not (same rule as the native layout)
+                // columns far apart do not (same rule as the native layout without the picture)
                 val sameLine = vOverlap >= 0.8f * hMin && max(last.h, b.h) <= hMin * 1.25f
                 if (gap < -0.8f * hMin || gap > (if (sameLine) 2.0f else 0.6f) * hMin) continue
-                rows[k].add(i)
+                if (right) rows[k].add(i) else rows[k].add(0, i)
                 rowBox[k] = union(rb, b)
                 joined = true
                 break

@@ -54,6 +54,15 @@ class OcrPostTest {
     }
 
     @Test
+    fun aSlightlyHigherRightFragmentStillJoinsTheRow() {
+        // the right fragment's box starts 2 px higher, so it comes first in top order
+        val boxes = listOf(Box(40, 100, 260, 140), Box(300, 98, 500, 138))
+        val rows = Layout.rows(boxes)
+        assertEquals(1, rows.size)
+        assertEquals(listOf(0, 1), rows[0].parts)
+    }
+
+    @Test
     fun emptyRecognitionIsSkipped() {
         val boxes = listOf(Box(40, 100, 400, 140), Box(40, 150, 400, 190))
         val b = Layout.blocks(boxes).single()
