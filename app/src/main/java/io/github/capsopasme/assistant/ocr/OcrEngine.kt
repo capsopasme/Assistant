@@ -69,10 +69,6 @@ object OcrEngine {
     private var dict: List<String> = emptyList()
     private var releaseJob: Job? = null
 
-    /** the last detection saw an (almost) entirely black screen: a window that forbids screenshots */
-    @Volatile var lastAllBlack = false
-        private set
-
     /** starts loading the models in the background (e.g. while the screenshot is taken) */
     fun preload(context: Context) {
         val app = context.applicationContext
@@ -104,7 +100,6 @@ object OcrEngine {
         val buf = floatBuffer(3 * n)
         val m0 = 0.485f * 255f; val m1 = 0.456f * 255f; val m2 = 0.406f * 255f
         val s0 = 1f / (0.229f * 255f); val s1 = 1f / (0.224f * 255f); val s2 = 1f / (0.225f * 255f)
-        var dark = 0
         for (y in 0 until dh) {
             val rowStart = y * stride
             for (x in 0 until dw) {
@@ -116,10 +111,8 @@ object OcrEngine {
                 buf.put(i, (b - m0) * s0)
                 buf.put(n + i, (g - m1) * s1)
                 buf.put(2 * n + i, (r - m2) * s2)
-                if (r < 10 && g < 10 && b < 10) dark++
             }
         }
-        lastAllBlack = dark > n * 0.97
         coroutineContext.ensureActive()
         val prob = OnnxTensor.createTensor(e, buf, longArrayOf(1, 3, dh.toLong(), dw.toLong())).use { input ->
             s.run(mapOf(s.inputNames.first() to input)).use { out ->
@@ -188,6 +181,29 @@ object OcrEngine {
         return blocks.map { Layout.text(it, texts) }.filter { it.isNotBlank() }.joinToString("\n").ifBlank { null }
     }
 
+    /**
+     * Every text box on [shot] with its characters' positions (for masking): recognition is more
+     * lenient here than for copying ([minConf]), since missing a phone number is worse than a
+     * spurious box. Boxes with nothing read are left out.
+     */
+    suspend fun readLines(context: Context, shot: Bitmap, minConf: Float = 0.3f): List<OcrLine> {
+        val found = detect(context, shot)
+        if (found.isEmpty()) return emptyList()
+        return withContext(dispatcher) {
+            releaseJob?.cancel()
+            ensureLoaded(context.applicationContext)
+            val out = ArrayList<OcrLine>(found.size)
+            // similar widths together, as in recognize(): less padding per batch
+            val order = found.indices.sortedBy { found[it].w.toFloat() / max(1, found[it].h) }
+            for (b in order.chunked(REC_BATCH)) {
+                coroutineContext.ensureActive()
+                val res = recBatchDetailed(shot, b.map { found[it] })
+                b.forEachIndexed { k, i -> res[k]?.takeIf { it.conf >= minConf && it.text.isNotBlank() }?.let { out += it } }
+            }
+            out.sortedWith(compareBy({ it.box.t }, { it.box.l }))
+        }
+    }
+
     /** closes the sessions after the configured time without use */
     fun scheduleRelease(context: Context) {
         val keep = Prefs.get(context).ocrKeepMs
@@ -203,7 +219,15 @@ object OcrEngine {
 
     private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    private fun recBatch(shot: Bitmap, boxes: List<Box>): List<String> {
+    private fun recBatch(shot: Bitmap, boxes: List<Box>): List<String> =
+        recBatchDetailed(shot, boxes).map { l -> if (l != null && l.conf >= MIN_CONF) l.text else "" }
+
+    /**
+     * Recognizes [boxes]; each result has the text trimmed and its chars' positions in screen
+     * pixels (null: nothing read). A char's time-step run maps back linearly: the box was scaled
+     * into the batch at height REC_H, starting at x = 0.
+     */
+    private fun recBatchDetailed(shot: Bitmap, boxes: List<Box>): List<OcrLine?> {
         val e = env!!
         val s = rec!!
         val ratios = boxes.map { it.w.toFloat() / max(1, it.h) }
@@ -249,9 +273,25 @@ object OcrEngine {
                 val fb = t.floatBuffer
                 val arr = FloatArray(fb.remaining())
                 fb.get(arr)
+                val stride = width.toFloat() / steps
                 List(boxes.size) { k ->
-                    val (text, conf) = Ctc.decode(arr, k * steps * classes, steps, classes, dict)
-                    if (conf >= MIN_CONF) text.trim() else ""
+                    val d = Ctc.decodeSpans(arr, k * steps * classes, steps, classes, dict)
+                    val raw = d.text
+                    val from = raw.indexOfFirst { !it.isWhitespace() }
+                    if (from < 0) return@List null
+                    val to = raw.indexOfLast { !it.isWhitespace() } + 1
+                    val b = boxes[k]
+                    val rw = min(width, max(1, ceil(REC_H * ratios[k]).toInt())).toFloat()
+                    val scale = b.w / rw
+                    val left = IntArray(to - from)
+                    val right = IntArray(to - from)
+                    for (i in from until to) {
+                        val x0 = (d.first[i] * stride).coerceIn(0f, rw)
+                        val x1 = ((d.last[i] + 1) * stride).coerceIn(0f, rw)
+                        left[i - from] = (b.l + x0 * scale).toInt().coerceIn(b.l, b.r)
+                        right[i - from] = ceil(b.l + x1 * scale).toInt().coerceIn(b.l, b.r)
+                    }
+                    OcrLine(b, raw.substring(from, to), d.conf, left, right)
                 }
             }
         }

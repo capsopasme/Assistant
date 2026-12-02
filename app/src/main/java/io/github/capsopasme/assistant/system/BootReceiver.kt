@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import io.github.capsopasme.assistant.charge.IconSetup
+import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.util.AppScope
 import io.github.capsopasme.assistant.util.Prefs
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,11 @@ class BootReceiver : BroadcastReceiver() {
                     // HyperOS' own assistant initialisation runs right after boot; go after it
                     if (action == Intent.ACTION_BOOT_COMPLETED) delay(8_000)
                     if (Prefs.get(app).keepAssistant) AssistantSetup.ensure(app, if (action == Intent.ACTION_BOOT_COMPLETED) "开机" else "应用更新")
+                }
+                // privacy shields: the camera HAL starts with the phone (the boot script normally
+                // stopped it again already); an app update rewrites the boot script
+                withTimeoutOrNull(20_000) {
+                    PrivacyGuard.reconcile(app, if (action == Intent.ACTION_BOOT_COMPLETED) "开机" else "应用更新")
                 }
             } catch (e: Exception) {
                 Log.w("BootReceiver", "re-apply failed", e)

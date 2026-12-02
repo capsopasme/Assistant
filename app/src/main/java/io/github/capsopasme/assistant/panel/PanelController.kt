@@ -58,6 +58,8 @@ import kotlinx.coroutines.withContext
 import io.github.capsopasme.assistant.llm.LlmClient
 import io.github.capsopasme.assistant.llm.LlmException
 import io.github.capsopasme.assistant.parse.LocalParser
+import io.github.capsopasme.assistant.privacy.PrivacyGuard
+import io.github.capsopasme.assistant.privacy.Shield
 import io.github.capsopasme.assistant.settings.SettingsActivity
 import io.github.capsopasme.assistant.system.ForeignPlayback
 import io.github.capsopasme.assistant.system.KeepAliveService
@@ -138,7 +140,10 @@ class PanelController(
     private var extractJob: Job? = null
     /** the screen was looked at during this showing of the panel */
     private var lookedThisTime = false
-    private val screenSource: ScreenSource = { capture(pin = false) }
+    /** "麦克风已断开" was said once in this panel */
+    private var micBlockedShown = false
+    /** the model's read_screen: the newest look becomes the conversation's screen (pinned) */
+    private val screenSource: ScreenSource = { capture(pin = true) }
 
     private val partialColor by lazy { MaterialColors.getColor(input, com.google.android.material.R.attr.colorOnSurfaceVariant) }
 
@@ -290,9 +295,14 @@ class PanelController(
 
     // --- memory ---------------------------------------------------------------------------------
 
-    /** @return null: not a memory command (or nothing matched locally), let the request go on */
-    private suspend fun memoryCommand(text: String): Boolean? {
+    /**
+     * @param allowRecall false for a request about the screen: "这个是什么" reads like a question to
+     *        the memory, but it is about what's on screen
+     * @return null: not a memory command (or nothing matched locally), let the request go on
+     */
+    private suspend fun memoryCommand(text: String, allowRecall: Boolean): Boolean? {
         val cmd = MemoryParser.parse(text) ?: return null
+        if (cmd is MemoryCommand.Recall && !allowRecall) return null
         val store = MemoryStore.get(context)
         return when (cmd) {
             is MemoryCommand.Remember -> {
@@ -415,6 +425,15 @@ class PanelController(
     /** @param afterRequest called by the request itself as it finishes (its job is still active then) */
     private fun startListening(afterRequest: Boolean = false) {
         if (disposed || (!afterRequest && work?.isActive == true)) return
+        // the microphone is cut off (privacy tile): it would only record silence
+        if (PrivacyGuard.wanted(context, Shield.MIC)) {
+            if (!micBlockedShown) {
+                micBlockedShown = true
+                addBubble("麦克风已断开，先打字吧（在控制中心点「麦克风断流」恢复）", error = true)
+            }
+            if (!keyboardMode) switchToKeyboard()
+            return
+        }
         host.scope.launch {
             if (!VoiceInput.hasMicPermission(context) && !host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))) {
                 setStatus(null)
@@ -637,7 +656,8 @@ class PanelController(
 
     /** @return listen again for a follow-up */
     private suspend fun handleRequest(text: String): Boolean {
-        memoryCommand(text)?.let { return it }
+        val screenWords = ScreenIntent.matches(text)
+        memoryCommand(text, allowRecall = !screenWords)?.let { return it }
         val local = LocalParser.parse(text, nowMinutes())
         if (local != null) {
             setStatus("正在执行…")
@@ -646,15 +666,18 @@ class PanelController(
             if (!result.fallbackToModel) return finishWith(listOf(result), null)
         }
         // "看看屏幕" / "这段什么意思": the screen, unless the user shared files to talk about
-        val aboutScreen = ScreenIntent.matches(text) && (!agent.hasFiles || Regex("屏幕|页面|界面").containsMatchIn(text))
+        val aboutScreen = screenWords && (!agent.hasFiles || Regex("屏幕|页面|界面").containsMatchIn(text))
+        var lookedNow = false
         if (aboutScreen && (agent.pinnedScreen == null || !lookedThisTime || ScreenIntent.wantsFresh(text))) {
             if (prefs.apiKey(prefs.provider).isBlank() || !online()) return askModel(text) // explains what's missing
             capture(pin = true) ?: run { setStatus(null); return false }
+            lookedNow = true
         }
-        return askModel(text)
+        return askModel(text, lookedNow)
     }
 
-    private suspend fun askModel(text: String): Boolean {
+    /** @param lookedNow the screen was just captured for this request (no second look by the model) */
+    private suspend fun askModel(text: String, lookedNow: Boolean = false): Boolean {
         val provider = prefs.provider
         if (prefs.apiKey(provider).isBlank()) {
             addBubble("这句需要大模型来处理，但还没有填写 ${provider.label} 的 API Key。点右上角 ⚙ 去设置。", error = true)
@@ -669,8 +692,14 @@ class PanelController(
         }
         setStatus("思考中…")
         return try {
-            val outcome = agent.run(text, screenSource) { step -> root.post { setStatus("正在$step…") } }
+            val outcome = agent.run(text, screenSource, lookedNow) { step -> root.post { setStatus("正在$step…") } }
             setStatus(null)
+            if (outcome.text == null && outcome.results.isEmpty()) {
+                // the model returned nothing usable (empty reply, or only tool calls until the round limit)
+                addBubble("没有得到回答，换个说法再试一次", error = true)
+                Feedback.failure(context, card)
+                return lastRequestByVoice && !keyboardMode && prefs.autoVoice
+            }
             finishWith(outcome.results, outcome.text)
         } catch (e: CancellationException) {
             throw e

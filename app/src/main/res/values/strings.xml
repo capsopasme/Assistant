@@ -8,4 +8,8 @@
     <string name="perm_chgctl_state">接收 ChgCtl 充电状态</string>
     <string name="perm_ocr">识别屏幕文字</string>
     <string name="share_label">问助手</string>
+    <string name="perm_gesture">响应状态栏手势模块的手势</string>
+    <string name="tile_mic">麦克风断流</string>
+    <string name="tile_camera">摄像头断流</string>
+    <string name="tile_location">定位深禁</string>
 </resources>

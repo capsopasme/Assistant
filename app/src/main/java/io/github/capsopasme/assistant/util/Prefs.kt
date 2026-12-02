@@ -44,6 +44,15 @@ class Prefs(context: Context) {
     val ocrKeepMs: Long get() = sp.getString(KEY_OCR_KEEP, null)?.toLongOrNull()?.coerceIn(30_000, 3_600_000) ?: 180_000L
     /** "看屏幕": also send the screenshot itself to the model (DeepSeek reads images), not only the OCR text */
     val screenImage get() = sp.getBoolean(KEY_SCREEN_IMAGE, true)
+    /** three-finger swipe up (statusbar_dt2s) → masked screenshot */
+    val gestureShot get() = sp.getBoolean(KEY_GESTURE_SHOT, true)
+    /** long press on the gesture line (statusbar_dt2s) → the assistant */
+    val gestureNav get() = sp.getBoolean(KEY_GESTURE_NAV, true)
+    /** a thumbnail of the masked screenshot in the corner, tap to edit */
+    val shotThumb get() = sp.getBoolean(KEY_SHOT_THUMB, true)
+    /** the user's own words that are always masked (one per line or separated by spaces / commas) */
+    val shotKeywords: List<String>
+        get() = (sp.getString(KEY_SHOT_KEYWORDS, null) ?: "").split(Regex("[\\s,，、;；]+")).map { it.trim() }.filter { it.length >= 2 }
     /** The user generated ChgCtl's icon.conf once: keep it current after boots / SystemUI updates. */
     var chargeIconSetup: Boolean
         get() = sp.getBoolean(KEY_CHARGE_ICON_SETUP, false)
@@ -64,6 +73,10 @@ class Prefs(context: Context) {
         const val KEY_FEEDBACK_HAPTIC = "feedback_haptic"
         const val KEY_OCR_KEEP = "ocr_keep_ms"
         const val KEY_SCREEN_IMAGE = "screen_image"
+        const val KEY_GESTURE_SHOT = "gesture_shot"
+        const val KEY_GESTURE_NAV = "gesture_nav_assist"
+        const val KEY_SHOT_THUMB = "shot_thumb"
+        const val KEY_SHOT_KEYWORDS = "shot_keywords"
 
         const val MAP_COMAPS = "comaps"
         const val MAP_AMAP = "amap"

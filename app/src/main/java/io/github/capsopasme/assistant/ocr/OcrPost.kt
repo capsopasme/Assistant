@@ -129,6 +129,47 @@ object Ctc {
         return sb.toString() to if (kept == 0) 0f else confSum / kept
     }
 
+    /**
+     * Like [decode], and also where each character is: [CtcText.first] / [CtcText.last] hold, for
+     * every UTF-16 char of the text, the first and last time step of the run that produced it
+     * (a dictionary entry of several chars gives them all the same run).
+     */
+    fun decodeSpans(probs: FloatArray, offset: Int, steps: Int, classes: Int, dict: List<String>): CtcText {
+        val sb = StringBuilder()
+        val first = ArrayList<Int>()
+        val last = ArrayList<Int>()
+        var confSum = 0f
+        var kept = 0
+        var prev = -1
+        var runStart = -1
+        var runChars = 0
+        for (t in 0 until steps) {
+            val base = offset + t * classes
+            var best = 0
+            var bestV = probs[base]
+            for (c in 1 until classes) {
+                val v = probs[base + c]
+                if (v > bestV) { bestV = v; best = c }
+            }
+            if (best != 0 && best == prev && runChars > 0) {
+                // the same character continues: extend its run
+                for (k in last.size - runChars until last.size) last[k] = t
+            } else if (best != 0 && best != prev) {
+                val ch = if (best - 1 < dict.size) dict[best - 1] else " "
+                sb.append(ch)
+                runStart = t
+                runChars = ch.length
+                repeat(ch.length) { first += runStart; last += t }
+                confSum += confidence(probs, base, classes, bestV)
+                kept++
+            } else if (best == 0) {
+                runChars = 0
+            }
+            prev = best
+        }
+        return CtcText(sb.toString(), if (kept == 0) 0f else confSum / kept, first.toIntArray(), last.toIntArray())
+    }
+
     /** the best class's probability; softmax when the row isn't a distribution already */
     private fun confidence(p: FloatArray, base: Int, classes: Int, best: Float): Float {
         if (best in 0f..1f) {
@@ -141,6 +182,15 @@ object Ctc {
         return (1.0 / s).toFloat()
     }
 }
+
+/** Decoded text with the time steps of each char (see [Ctc.decodeSpans]). */
+class CtcText(val text: String, val conf: Float, val first: IntArray, val last: IntArray)
+
+/**
+ * One recognized text box with where each character is, in screen pixels: char i of [text] spans
+ * [left][i] until [right][i]. For finding what to mask in a screenshot.
+ */
+class OcrLine(val box: Box, val text: String, val conf: Float, val left: IntArray, val right: IntArray)
 
 /** A visual line: one or more detected boxes side by side (indices into the box list). */
 data class Row(val parts: List<Int>, val box: Box)
