@@ -102,14 +102,31 @@ std::vector<Row> buildRows(const std::vector<Box>& boxes, const Image* im) {
             for (int pi : row.parts) hRow = std::max(hRow, boxes[pi].h());
             const bool right = b.l >= row.box.r - 0.8f * std::max(1, std::min(hRow, b.h()));
             const bool left = !right && b.r <= row.box.l + 0.8f * std::max(1, std::min(hRow, b.h()));
-            if (!right && !left) continue;
+            if (!right && !left) {
+                // filling a gap between two parts already joined ("卡号" … "****" … "1234")
+                std::vector<int> ps = row.parts;
+                std::sort(ps.begin(), ps.end(), [&](int x, int y) { return boxes[x].l < boxes[y].l; });
+                bool placed = false;
+                for (size_t q = 0; q + 1 < ps.size() && !placed; q++) {
+                    const Box &pl = boxes[ps[q]], &pr = boxes[ps[q + 1]];
+                    int hm = std::max(1, std::min({pl.h(), pr.h(), b.h()}));
+                    int ov = std::min(pl.b, b.b) - std::max(pl.t, b.t);
+                    if (b.l >= pl.r - 0.8f * hm && b.r <= pr.l + 0.8f * hm && ov >= 0.6f * hm) placed = true;
+                }
+                if (!placed) continue;
+                row.parts.push_back(i);
+                row.box = unionBox(row.box, b);
+                joined = true;
+                break;
+            }
             int ni = row.parts.front();
             for (int pi : row.parts)
                 if (right ? boxes[pi].r > boxes[ni].r : boxes[pi].l < boxes[ni].l) ni = pi;
             const Box& last = boxes[ni];
             int hMin = std::max(1, std::min(last.h(), b.h()));
             int vOverlap = std::min(last.b, b.b) - std::max(last.t, b.t);
-            if (vOverlap < 0.6f * hMin || std::max(last.h(), b.h()) > hMin * 1.5f) continue;
+            // a much shorter fragment ("****", "·") still belongs when it sits inside the line's band
+            if (vOverlap < 0.6f * hMin || (std::max(last.h(), b.h()) > hMin * 1.5f && vOverlap < 0.9f * hMin)) continue;
             int gap = right ? b.l - last.r : last.l - b.r;
             // detection boxes are grown ("unclipped"), so fragments of one line overlap a little; a
             // wider gap (a full-width space, "收件人：李雷　地址：…") still joins when the two sit on
@@ -293,9 +310,12 @@ std::vector<Paragraph> buildParagraphs(const std::vector<OcrLine>& lines, const 
         int best = -1, bestGap = 1 << 30;
         for (int k = 0; k < (int)open.size(); k++) {
             const Box& last = rows[open[k].rows.back()].box;
-            int hMin = std::max(1, std::min(last.h(), rb.h()));
+            // a row cut by the screen's bottom edge is short only because it is cut: it still
+            // continues the block above (half a phone number there is half a phone number)
+            const bool cutBottom = im && rb.b >= im->h - 2 && rb.h() < last.h();
+            int hMin = std::max(1, cutBottom ? last.h() : std::min(last.h(), rb.h()));
             int hMax = std::max(last.h(), rb.h());
-            if (hMax > hMin * 1.4f) continue;
+            if (!cutBottom && hMax > hMin * 1.4f) continue;
             int gap = rb.t - last.b;
             if (gap < -hMin * 0.3f || gap > hMin * 0.9f) continue;
             bool leftAligned = std::abs(rb.l - open[k].box.l) <= hMin * 1.2f;

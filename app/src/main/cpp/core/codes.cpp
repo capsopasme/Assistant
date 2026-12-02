@@ -366,10 +366,11 @@ std::vector<CodeRegion> findCodes(const Image& im, const Cancel* cancel) {
             int side = std::max(box.w(), box.h());
             if (side < 12) continue;
             // a symbol that did not decode: QR codes have their finder patterns to vouch for them;
-            // a small undecodable Data Matrix / Aztec / … is more likely a glyph's L or ring
+            // an undecodable Data Matrix / Aztec / … is a glyph's L or ring, or a block of text
+            // (screens show codes crisp enough to decode)
             bool qrFamily = b.format() == ZXing::BarcodeFormat::QRCode || b.format() == ZXing::BarcodeFormat::MicroQRCode ||
                             b.format() == ZXing::BarcodeFormat::RMQRCode;
-            if (!b.isValid() && !qrFamily && side < 80) continue;
+            if (!b.isValid() && !qrFamily) continue;
             int m = std::max(4, side / 25);
             box = inflate(box, m, m);
         }

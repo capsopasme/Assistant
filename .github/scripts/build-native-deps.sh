@@ -8,7 +8,7 @@
 #
 # MNN is linked statically into libocrcore.so: CPU only, ARMv8.2 fp16 kernels on, everything not
 # needed for two CNNs off (no converter, tools, KleidiAI downloads, SME2 - the Snapdragon 8 Gen 2
-# has none). The NDK comes from ANDROID_NDK_HOME / ANDROID_NDK_LATEST_HOME, or $ANDROID_HOME/ndk.
+# has none). The NDK is the one app/build.gradle.kts names (ndkVersion), installed with sdkmanager if missing.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -67,9 +67,14 @@ build_mnn() { # name, stamp, extra cmake args...
 }
 
 if [ $want_android -eq 1 ]; then
-  NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-  if [ -z "$NDK" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
-    NDK="$ANDROID_HOME/ndk/$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)"
+  # the NDK the app is built with (android.ndkVersion): MNN must come from the same one
+  NDK_VER=$(sed -n 's/^ *ndkVersion *= *"\([0-9.]*\)".*/\1/p' app/build.gradle.kts | head -1)
+  [ -n "$NDK_VER" ] || { echo "::error title=NDK::no ndkVersion in app/build.gradle.kts" >&2; exit 1; }
+  SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+  NDK="$SDK/ndk/$NDK_VER"
+  if [ ! -f "$NDK/build/cmake/android.toolchain.cmake" ] && [ -n "$SDK" ]; then
+    SDKMANAGER=$(command -v sdkmanager || ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+    [ -n "$SDKMANAGER" ] && { yes | "$SDKMANAGER" --install "ndk;$NDK_VER" >/dev/null; }
   fi
   [ -f "$NDK/build/cmake/android.toolchain.cmake" ] || { echo "::error title=NDK::no Android NDK found" >&2; exit 1; }
   NDK_REV=$(grep -m1 Pkg.Revision "$NDK/source.properties" | cut -d= -f2 | tr -d ' ')
@@ -80,7 +85,6 @@ if [ $want_android -eq 1 ]; then
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31 -DANDROID_STL=c++_static \
     -DMNN_ARM82=ON -DMNN_USE_LOGCAT=ON
   # Gradle builds the app's native code with the same NDK
-  [ -n "${GITHUB_ENV:-}" ] && echo "OCR_NDK_PATH=$NDK" >> "$GITHUB_ENV"
 fi
 if [ $want_host -eq 1 ]; then
   build_mnn host "$MNN_TAG/$(c++ -dumpfullversion 2>/dev/null || echo cc)" -DMNN_USE_LOGCAT=OFF -DMNN_AVX512=OFF
