@@ -572,7 +572,10 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                     visIdx.push_back((int)k);
                 }
                 const Ink& ink = inkOf((int)li);
-                auto addVisible = [&](int k0, int k1, int kind) {
+                auto addVisible = [&](int k0, int k1, int kind, const char* why) {
+                    if (gMaskDebug)
+                        std::fprintf(stderr, "verify line=%zu '%s' seen='%s' add [%d,%d] (%s)\n", li, toUtf8(L.rec.text).c_str(),
+                                     toUtf8(r2.text).c_str(), k0, k1, why);
                     TextMask tm = segmentMask(L, ink, k0, k1, &r2, kind, (int)li, im.w, im.h, false);
                     extra.push_back(tm);
                     added++;
@@ -580,7 +583,7 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                 for (const Span& sp : findPii(normalizeForMatch(vis), {}, cfg.pii)) {
                     int k0 = -1, k1 = -1;
                     for (int k = sp.s; k < sp.e; k++) if (visIdx[k] >= 0) { if (k0 < 0) k0 = visIdx[k]; k1 = visIdx[k]; }
-                    if (k0 >= 0) addVisible(k0, k1, sp.kind);
+                    if (k0 >= 0) addVisible(k0, k1, sp.kind, "pii in visible text");
                 }
                 // a digit / letter right next to a number's block (nothing between) is part of it
                 for (size_t mi = 0; mi < masked.size(); mi++) {
@@ -604,7 +607,29 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                         float c = (r2.u0[k] + r2.u1[k]) / 2;
                         float dist = c < masked[mi].first ? masked[mi].first - c : c - masked[mi].second;
                         float charU = (r2.u1[k] - r2.u0[k]) + 1.5f / std::max<size_t>(1, r2.text.size());
-                        if (dist <= 1.5f * charU) addVisible(k, k, kind);
+                        if (dist > 1.5f * charU) continue;
+                        // the same character in the first reading, set apart from the block by a
+                        // separator there ("Email:" | li.lei@…): a word of its own, left visible on purpose
+                        const bool leftSide = c < masked[mi].first;
+                        int o = -1;
+                        float od = 1e9f;
+                        for (size_t q = 0; q < L.rec.text.size(); q++) {
+                            float oc = (L.rec.u0[q] + L.rec.u1[q]) / 2;
+                            if (normalizeForMatch(std::u32string(1, L.rec.text[q]))[0] != normalizeForMatch(std::u32string(1, r2.text[k]))[0]) continue;
+                            if (std::abs(oc - c) < od) { od = std::abs(oc - c); o = (int)q; }
+                        }
+                        bool separated = false;
+                        if (o >= 0 && od < 2 * charU) {
+                            for (int q = o + (leftSide ? 1 : -1); q >= 0 && q < (int)L.rec.text.size(); q += leftSide ? 1 : -1) {
+                                char32_t oq = L.rec.text[q];
+                                if (oq >= 0xFF01 && oq <= 0xFF5E) oq -= 0xFEE0;
+                                // (a thin ':' can read as sitting just inside the block's edge)
+                                if (isSpace(oq) || oq == U':' || oq == U',' || oq == U';' || isCjkLike(oq)) { separated = true; break; }
+                                float oc = (L.rec.u0[q] + L.rec.u1[q]) / 2;
+                                if (oc >= masked[mi].first && oc <= masked[mi].second) break;
+                            }
+                        }
+                        if (!separated) addVisible(k, k, kind, "alnum beside");
                     }
                 }
                 // whatever kind: the first character seen beside a block must be the one that stood
@@ -634,8 +659,17 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                         if (orig >= 0) {
                             float oc = (L.rec.u0[orig] + L.rec.u1[orig]) / 2;
                             if (seenNorm[seen] == origNorm[orig] && std::abs(oc - c) < em) return;  // the real neighbour
+                            // the neighbour was a mark the second reading dropped ("（" against the
+                            // block's edge) and the next character is the real one
+                            int next = orig + (rightSide ? 1 : -1);
+                            char32_t mark = origNorm[orig];
+                            bool isMark = isBreakPunct(mark) || std::u32string(U"()[]（）【】《》「」『』〈〉<>\"'“”‘’").find(mark) != std::u32string::npos;
+                            if (isMark && next >= 0 && next < (int)L.rec.text.size() && seenNorm[seen] == origNorm[next]) {
+                                float nc = (L.rec.u0[next] + L.rec.u1[next]) / 2;
+                                if (std::abs(nc - c) < em) return;
+                            }
                         }
-                        addVisible(seen, seen, maskedKinds[mi]);
+                        addVisible(seen, seen, maskedKinds[mi], "remnant");
                     };
                     check(seenL, origL, false);
                     check(seenR, origR, true);

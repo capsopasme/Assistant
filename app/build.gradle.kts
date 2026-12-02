@@ -41,7 +41,8 @@ android {
     }
 
     // the NDK the native dependencies were built with (CI passes its path)
-    providers.gradleProperty("ndkPath").orNull?.let { ndkPath = it }
+    // the NDK MNN is built with too (.github/scripts/build-native-deps.sh reads this line)
+    ndkVersion = "28.2.13676358"
 
     externalNativeBuild {
         cmake {

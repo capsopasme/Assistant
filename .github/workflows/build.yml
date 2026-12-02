@@ -149,7 +149,7 @@ jobs:
         run: .github/scripts/build-native-deps.sh --android
 
       - name: Unit tests and debug build (code, native library)
-        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PndkPath="$OCR_NDK_PATH"
+        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
       - name: Cache OCR models
         uses: actions/cache@v4
@@ -166,7 +166,7 @@ jobs:
         run: .github/scripts/find-signing-key.sh
 
       - name: Build APK
-        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:assembleRelease -PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ steps.version.outputs.code }} -PndkPath="$OCR_NDK_PATH"
+        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:assembleRelease -PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ steps.version.outputs.code }}
 
       - name: Check APK
         id: apk
