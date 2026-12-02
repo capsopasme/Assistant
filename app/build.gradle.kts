@@ -110,6 +110,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.material)
     implementation(libs.onnxruntime)
+    // QR codes / barcodes in a screenshot, to mask them (pure Java, no Play services)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

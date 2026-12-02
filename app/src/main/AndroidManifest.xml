@@ -37,6 +37,15 @@
         android:label="@string/perm_ocr"
         android:protectionLevel="signature" />
 
+    <!--
+      statusbar_dt2s v2.3.0 (root) asks for a masked screenshot (three-finger swipe up) or the
+      assistant (long press on the gesture line). Root is exempt; no other app can hold this.
+    -->
+    <permission
+        android:name="io.github.capsopasme.assistant.permission.GESTURE"
+        android:label="@string/perm_gesture"
+        android:protectionLevel="signature" />
+
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
@@ -219,14 +228,64 @@
         <!-- ChgCtl settings; long-pressing the bypass tile opens it -->
         <activity
             android:name=".charge.ChargeSettingsActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/charge_title"
-            android:theme="@style/Theme.Assistant.Settings">
+            android:theme="@style/Theme.Assistant.Settings" />
+
+        <!-- long-pressing any of the app's tiles: routes to the page of the tile that was pressed -->
+        <activity
+            android:name=".settings.TilePrefsActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity="io.github.capsopasme.assistant.tileprefs"
+            android:theme="@style/Theme.Assistant.Share">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- privacy shields (see privacy/PrivacyGuard) -->
+        <service
+            android:name=".privacy.MicTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_mic_off"
+            android:label="@string/tile_mic"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+        <service
+            android:name=".privacy.CameraTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_camera_off"
+            android:label="@string/tile_camera"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+        <service
+            android:name=".privacy.LocationTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_location_off"
+            android:label="@string/tile_location"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
 
         <service
             android:name=".charge.BypassTileService"
@@ -257,6 +316,26 @@
             android:permission="io.github.capsopasme.assistant.permission.OCR">
             <intent-filter>
                 <action android:name="io.github.capsopasme.assistant.action.OCR" />
+            </intent-filter>
+        </receiver>
+
+        <!-- statusbar_dt2s: three-finger swipe up → masked screenshot -->
+        <receiver
+            android:name=".shot.ShotTriggerReceiver"
+            android:exported="true"
+            android:permission="io.github.capsopasme.assistant.permission.GESTURE">
+            <intent-filter>
+                <action android:name="io.github.capsopasme.assistant.action.MASKED_SHOT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- statusbar_dt2s: long press on the gesture line → the assistant -->
+        <receiver
+            android:name=".vis.AssistTriggerReceiver"
+            android:exported="true"
+            android:permission="io.github.capsopasme.assistant.permission.GESTURE">
+            <intent-filter>
+                <action android:name="io.github.capsopasme.assistant.action.ASSIST" />
             </intent-filter>
         </receiver>
 

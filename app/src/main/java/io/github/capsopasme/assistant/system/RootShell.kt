@@ -122,8 +122,12 @@ object RootShell {
                 lastAvailable = false
                 return Result(-1, out.toString().trim())
             }
-            if (line.startsWith(marker)) {
-                val code = line.removePrefix(marker).trim().toIntOrNull() ?: -1
+            // output that doesn't end with a newline (printf, cat of a file without one) puts the
+            // marker on the same line, after it: still the end of this command
+            val at = line.indexOf(marker)
+            if (at >= 0) {
+                if (at > 0) out.append(line, 0, at).append('\n')
+                val code = line.substring(at + marker.length).trim().toIntOrNull() ?: -1
                 lastAvailable = true
                 return Result(code, out.toString().trim())
             }

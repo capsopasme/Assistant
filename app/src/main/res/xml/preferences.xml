@@ -68,6 +68,53 @@
             app:title="充电控制" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="隐私断流" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="privacy_status"
+            app:summary="在控制中心编辑里添加「麦克风断流」「摄像头断流」「定位深禁」三个磁贴"
+            app:title="麦克风 · 摄像头 · 定位" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="privacy_loc_enforce"
+            app:summary="深禁期间定位被打开（查找设备远程开启、误点系统开关）就立刻关回去。关闭此项：打开定位即退出深禁"
+            app:title="定位深禁期间强制关闭" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="privacy_log"
+            app:summary="每次断开、恢复，以及被系统改动的记录"
+            app:title="断流日志" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="手势（需要状态栏手势模块 v2.3.0）" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="gesture_shot"
+            app:summary="截屏后自动给手机号、身份证号、银行卡号、验证码、地址、姓名、订单号、二维码等打码，只保存打码后的图（相册 · 截屏）。HyperOS 自带的三指上滑会改成「无」，关掉此项时恢复"
+            app:title="三指上滑：打码截屏" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:dependency="gesture_shot"
+            app:iconSpaceReserved="false"
+            app:key="shot_thumb"
+            app:summary="左下角显示几秒，点开可以取消误打的码、框选补打、分享或删除"
+            app:title="截屏后显示缩略图" />
+        <EditTextPreference
+            app:dependency="gesture_shot"
+            app:dialogMessage="截屏里出现这些词就打码，例如你的名字、小区、公司。每行一个，或用空格、逗号隔开"
+            app:iconSpaceReserved="false"
+            app:key="shot_keywords"
+            app:title="总是打码的词" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="gesture_nav_assist"
+            app:summary="长按屏幕底部的手势提示线约半秒，和长按电源键一样打开助手（全屏视频、游戏里和输入法弹出时不响应）"
+            app:title="长按手势线：唤起助手" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="大模型" app:iconSpaceReserved="false">
         <ListPreference
             app:defaultValue="deepseek"

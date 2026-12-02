@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat
 import io.github.capsopasme.assistant.R
 import io.github.capsopasme.assistant.charge.ChargeHints
 import io.github.capsopasme.assistant.charge.IconSetup
+import io.github.capsopasme.assistant.privacy.PrivacyGuard
+import io.github.capsopasme.assistant.privacy.PrivacyWatch
 import io.github.capsopasme.assistant.settings.SettingsActivity
 import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.voice.VoiceInput
@@ -106,6 +108,18 @@ class KeepAliveService : Service() {
         ChargeHints.requestState()
         // keep Audio Input's recognizer (and its loaded model) bound while we are alive
         VoiceInput.setResident(this, Prefs.get(this).voiceResident)
+        // privacy shields: their watches live in this process; after a restart of the process
+        // (or a boot) check that what should be in force still is
+        PrivacyWatch.sync(this)
+        if (PrivacyGuard.anyWanted(this)) {
+            scope.launch {
+                delay(3_000)
+                runCatching { PrivacyGuard.reconcile(applicationContext, "进程启动") }
+                    .onFailure { Log.w(TAG, "privacy reconcile failed", it) }
+            }
+        }
+        // three-finger swipe up: HyperOS' own action for it is switched off while ours is on
+        scope.launch { runCatching { GestureSetup.sync(applicationContext) }.onFailure { Log.w(TAG, "gesture setup failed", it) } }
         runCatching {
             contentResolver.registerContentObserver(Settings.Secure.getUriFor("voice_interaction_service"), false, settingsObserver)
             contentResolver.registerContentObserver(Settings.Secure.getUriFor("assistant"), false, settingsObserver)

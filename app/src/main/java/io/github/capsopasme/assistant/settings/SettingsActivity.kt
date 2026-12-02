@@ -34,6 +34,11 @@ import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.util.SecretDataStore
 import io.github.capsopasme.assistant.voice.VoiceInput
 import io.github.capsopasme.assistant.memory.MemoryStore
+import io.github.capsopasme.assistant.privacy.PrivacyGuard
+import io.github.capsopasme.assistant.privacy.PrivacyLog
+import io.github.capsopasme.assistant.privacy.Shield
+import io.github.capsopasme.assistant.system.GestureSetup
+import io.github.capsopasme.assistant.util.AppScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -82,6 +87,23 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("test_model") { testModel() }
         click("diagnostics") { showDiagnostics() }
         click("memory") { showMemory() }
+        click("privacy_status") { refreshPrivacy() }
+        click("privacy_log") { showPrivacyLog() }
+        findPreference<Preference>(Prefs.KEY_GESTURE_SHOT)?.setOnPreferenceChangeListener { _, _ ->
+            // applied once the new value is stored
+            view?.post {
+                val ctx = context?.applicationContext ?: return@post
+                AppScope.launch(Dispatchers.IO) { runCatching { GestureSetup.sync(ctx) } }
+            }
+            true
+        }
+        findPreference<EditTextPreference>(Prefs.KEY_SHOT_KEYWORDS)?.apply {
+            setOnBindEditTextListener { it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; it.minLines = 3 }
+            summaryProvider = Preference.SummaryProvider<EditTextPreference> {
+                val n = prefs.shotKeywords.size
+                if (n == 0) "例如你的名字、小区、公司：截屏里出现就打码" else "已设置 $n 个"
+            }
+        }
         findPreference<Preference>(Prefs.KEY_VOICE_RESIDENT)?.setOnPreferenceChangeListener { _, value ->
             // takes effect where the binding is held: the keep-alive service
             VoiceInput.setResident(requireContext(), value == true && prefs.keepAlive)
@@ -111,6 +133,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         super.onResume()
         KeepAliveService.sync(requireContext())
         refreshStatus()
+        refreshPrivacy()
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {
             updateMemorySummary(withContext(Dispatchers.IO) { runCatching { MemoryStore.get(ctx).count() }.getOrDefault(0) })
@@ -155,6 +178,26 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 }
                 .setPositiveButton("关闭", null).show()
         }
+    }
+
+    /** the three shields as the tiles show them */
+    private fun refreshPrivacy() {
+        val ctx = context ?: return
+        findPreference<Preference>("privacy_status")?.summary = Shield.entries.joinToString("\n") { s ->
+            val v = PrivacyGuard.tileView(ctx, s)
+            "${s.tileLabel}：${if (v.active) "● " else ""}${v.subtitle}"
+        } + "\n（在控制中心编辑里添加这三个磁贴；长按磁贴回到这里）"
+    }
+
+    private fun showPrivacyLog() {
+        val ctx = requireContext()
+        val text = PrivacyLog.read(ctx)
+        MaterialAlertDialogBuilder(ctx).setTitle("断流日志").setMessage(text)
+            .setPositiveButton("复制") { _, _ ->
+                ctx.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("断流日志", text))
+            }
+            .setNegativeButton("关闭", null).show()
     }
 
     private fun updateMemorySummary(n: Int) {

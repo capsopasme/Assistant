@@ -29,6 +29,8 @@ import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.screen.ScreenContent
 import io.github.capsopasme.assistant.screen.captureBehind
 import io.github.capsopasme.assistant.share.ShareActivity
+import io.github.capsopasme.assistant.shot.MaskedShot
+import io.github.capsopasme.assistant.shot.ShotEditor
 import android.graphics.Bitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +100,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
     override val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var panel: PanelController? = null
     private var ocr: OcrController? = null
+    private var editor: ShotEditor? = null
     private var root: FrameLayout? = null
     private var closing = false
     private var permissionPending = false
@@ -116,11 +119,12 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         active = this
         val mode = args?.getString(OcrLauncher.EXTRA_MODE)
         val ocrMode = mode == OcrLauncher.MODE_OCR
+        val shotMode = mode == MaskedShot.MODE_SHOT
         window?.window?.let { w ->
             WindowCompat.setDecorFitsSystemWindows(w, false)
-            // OCR: never resize for a keyboard (the frozen frame must keep its size)
+            // OCR / screenshot editor: never resize for a keyboard (the frozen frame must keep its size)
             w.setSoftInputMode(
-                (if (ocrMode) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                (if (ocrMode || shotMode) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                     or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
             )
             w.statusBarColor = Color.TRANSPARENT
@@ -133,9 +137,9 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
                 else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
             }
             // over the darkened frame the status bar icons must be light
-            if (ocrMode) WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = false
+            if (ocrMode || shotMode) WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = false
         }
-        if (ocrMode) showOcr() else {
+        if (ocrMode) showOcr() else if (shotMode) showShot() else {
             showPanel()
             if (mode == ShareActivity.MODE_SHARE) panel?.takeInbox()
         }
@@ -158,6 +162,11 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         KeepAliveService.sync(context)
         ocr?.dispose()
         ocr = null
+        if (editor != null) {
+            editor?.dispose()
+            editor = null
+            root?.removeAllViews()
+        }
         val host = root ?: return
         if (panel == null) {
             val themed = ContextThemeWrapper(context, R.style.Theme_Assistant)
@@ -180,8 +189,28 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         panel?.dispose()
         panel = null
         ocr?.dispose()
+        editor?.dispose()
+        editor = null
         host.removeAllViews()
         ocr = OcrController(ContextThemeWrapper(context, R.style.Theme_Assistant), host, shot, this) { switchToPanel(it) }
+    }
+
+    /** the masked screenshot's editor (its thumbnail was tapped) */
+    private fun showShot() {
+        val shot = MaskedShot.current?.takeIf { it.editing && !it.bmp.isRecycled }
+        val host = root
+        if (shot == null || host == null) {
+            if (panel == null && ocr == null && editor == null) close()
+            return
+        }
+        if (editor?.shot === shot) return // shown again for the same screenshot
+        panel?.dispose()
+        panel = null
+        ocr?.dispose()
+        ocr = null
+        editor?.dispose()
+        host.removeAllViews()
+        editor = ShotEditor(ContextThemeWrapper(context, R.style.Theme_Assistant), host, shot, this)
     }
 
     override fun onHide() {
@@ -196,6 +225,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         if (active === this) active = null
         panel?.dispose()
         ocr?.dispose()
+        editor?.dispose()
         scope.cancel()
         runCatching { finish() }
     }
@@ -204,6 +234,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         if (active === this) active = null
         panel?.dispose()
         ocr?.dispose()
+        editor?.dispose()
         scope.cancel()
         super.onDestroy()
     }
