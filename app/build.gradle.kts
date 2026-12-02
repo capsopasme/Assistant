@@ -13,6 +13,9 @@ val appVersionCode: Int = providers.gradleProperty("appVersionCode").getOrElse("
 // Without it, release builds are signed with the debug key so that local builds stay installable.
 val signKeyFile: String? = System.getenv("SIGN_KEY_FILE")?.takeIf { it.isNotBlank() }
 
+// Native dependencies (MNN, zxing-cpp), prepared by .github/scripts/build-native-deps.sh
+val nativeDeps = rootProject.layout.projectDirectory.dir("third_party").asFile
+
 android {
     namespace = "io.github.capsopasme.assistant"
     compileSdk = 36
@@ -23,13 +26,33 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
-        // the phone is arm64; ONNX Runtime ships every ABI otherwise (+~30 MB)
+        // the phone is arm64
         ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_STL=c++_static",
+                    "-DMNN_ROOT=${File(nativeDeps, "mnn/android-arm64-v8a").absolutePath}",
+                    "-DZXING_SRC=${File(nativeDeps, "zxing-cpp").absolutePath}",
+                )
+                cppFlags += listOf("-ffunction-sections", "-fdata-sections")
+            }
+        }
     }
 
-    // OCR models (fetched by CI into assets/ocr): stored uncompressed, read straight from the APK
+    // the NDK the native dependencies were built with (CI passes its path)
+    providers.gradleProperty("ndkPath").orNull?.let { ndkPath = it }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    // OCR models (fetched by CI into assets/ocr): stored uncompressed, mapped straight from the APK
     androidResources {
-        noCompress += "onnx"
+        noCompress += "mnn"
     }
 
     signingConfigs {
@@ -67,6 +90,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        aidl = true
     }
 
     packaging {
@@ -109,9 +133,6 @@ dependencies {
     implementation(libs.androidx.preference)
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.material)
-    implementation(libs.onnxruntime)
-    // QR codes / barcodes in a screenshot, to mask them (pure Java, no Play services)
-    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

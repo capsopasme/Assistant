@@ -256,7 +256,7 @@ class ShotEditor(
                 shot.bmp.width, shot.bmp.height,
             )
             if (b.w < 4 || b.h < 4) return
-            val item = MaskedShot.Item(b, Pii.Kind.MANUAL, true, MaskedShot.crop(shot.bmp, b))
+            val item = MaskedShot.manualItem(shot.bmp, b)
             MaskedShot.paint(shot.bmp, item)
             shot.items += item
             shot.dirty = true

@@ -10,5 +10,6 @@
     public static void main(java.lang.String[]);
 }
 
-# ONNX Runtime: native code calls back into these classes
--keep class ai.onnxruntime.** { *; }
+# the native OCR core is bound by JNI names
+-keepclasseswithmembernames class io.github.capsopasme.assistant.ocr.OcrNative { native <methods>; }
+-keep class io.github.capsopasme.assistant.ocr.OcrNative { *; }

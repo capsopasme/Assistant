@@ -108,6 +108,18 @@
             app:key="shot_keywords"
             app:title="总是打码的词" />
         <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:dependency="gesture_shot"
+            app:iconSpaceReserved="false"
+            app:key="shot_report"
+            app:summary="保存最近一次打码的识别结果和色块位置，供测试页核对（含识别出的明文，只建议在测试时打开）。下方可分享"
+            app:title="打码自检报告" />
+        <Preference
+            app:dependency="shot_report"
+            app:iconSpaceReserved="false"
+            app:key="shot_report_share"
+            app:title="分享最近一次打码报告" />
+        <SwitchPreferenceCompat
             app:defaultValue="true"
             app:iconSpaceReserved="false"
             app:key="gesture_nav_assist"
@@ -220,6 +232,25 @@
             app:key="ocr_keep_ms"
             app:title="文字识别模型用完后保留"
             app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="auto"
+            app:entries="@array/ocr_precision_labels"
+            app:entryValues="@array/ocr_precision_values"
+            app:iconSpaceReserved="false"
+            app:key="ocr_precision"
+            app:title="文字识别计算精度"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="ocr_fast_detect"
+            app:summary="文字检测用缩小的画面（长边 1280），更快更省电；默认按 PaddleOCR 官方做法用原分辨率，小字更稳"
+            app:title="快速检测" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="ocr_selftest"
+            app:summary="用系统字体画一屏文字，分别用 fp32 和 fp16 识别，结果完全一致才在「自动」时启用 fp16"
+            app:title="运行识别精度自检" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="应用" app:iconSpaceReserved="false">

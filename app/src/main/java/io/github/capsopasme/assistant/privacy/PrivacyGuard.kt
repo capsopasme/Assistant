@@ -66,6 +66,8 @@ object PrivacyGuard {
     /** bumps whenever a shield's state or note changes (tiles re-render) */
     val changes: StateFlow<Int> = _changes
     private val busy = ConcurrentHashMap<Shield, Boolean>()
+    /** requests per shield: a request that a newer one for the same shield overtook is skipped */
+    private val generation = ConcurrentHashMap<Shield, Int>()
 
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun wanted(ctx: Context, s: Shield): Boolean = sp(ctx).getBoolean(s.key, false)
@@ -96,28 +98,37 @@ object PrivacyGuard {
         }
     }
 
-    /** Turns a shield on ([block]) or off. Every outcome is logged; the tiles follow [changes]. */
+    /**
+     * Turns a shield on ([block]) or off. Every outcome is logged; the tiles follow [changes]. Taps
+     * in quick succession don't queue up: only the last target is carried out (a camera HAL is never
+     * stopped and started back to back for nothing).
+     */
     suspend fun set(ctx: Context, s: Shield, block: Boolean): Result {
         val app = ctx.applicationContext
+        val mine = generation.merge(s, 1, Int::plus)!!
         busy[s] = block
         bump()
+        var superseded = false
         return try {
             mutex.withLock {
-                if (!RootShell.available()) {
+                if (generation[s] != mine) {
+                    superseded = true
+                    Result(true, "已被后一次操作取代")
+                } else if (!RootShell.available()) {
                     Result(false, "需要 root：在 KernelSU 管理器里给「助手」开启超级用户")
                 } else when (s) {
                     Shield.MIC -> mic(app, block)
                     Shield.CAMERA -> camera(app, block)
                     Shield.LOCATION -> location(app, block, keepLocationOn = false)
                 }
-            }.also { PrivacyLog.add(app, "${s.label} → ${if (block) "断开" else "恢复"}：${if (it.ok) "✓" else "✗"} ${it.message}") }
+            }.also { if (!superseded) PrivacyLog.add(app, "${s.label} → ${if (block) "断开" else "恢复"}：${if (it.ok) "✓" else "✗"} ${it.message}") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             PrivacyLog.add(app, "${s.label}：出错 ${e.javaClass.simpleName}: ${e.message}")
             Result(false, "${s.label}：出错了（${e.message ?: e.javaClass.simpleName}）")
         } finally {
-            busy.remove(s)
+            if (generation[s] == mine) busy.remove(s)
             withContext(NonCancellable) {
                 runCatching { syncBootScript(app) }
                 withContext(Dispatchers.Main) { PrivacyWatch.sync(app) }
@@ -182,7 +193,12 @@ object PrivacyGuard {
 
     private suspend fun camera(ctx: Context, block: Boolean): Result {
         val users = users()
+        resetSavedUids(ctx)
         if (block) {
+            // the torch first, while the HAL is still there to switch it off (otherwise the system
+            // keeps showing it as on); then the black-frames toggle, then the HAL itself
+            val torches = torchesOff(ctx)
+            if (torches.isNotEmpty()) PrivacyLog.add(ctx, "摄像头：先关掉了手电筒（${torches.joinToString()}）")
             sensorPrivacy("camera", true, users).let { if (!it.ok) return it }
             setWanted(ctx, Shield.CAMERA, true)
             val hals = findHals()
@@ -202,6 +218,7 @@ object PrivacyGuard {
         val hals = savedHals(ctx).ifEmpty { findHals() }
         if (hals.isNotEmpty()) {
             RootShell.run(hals.joinToString("; ") { "setprop ctl.start ${RootShell.q(it)}" }, 5_000)
+            halStartedAt = SystemClock.elapsedRealtime()
             waitSvc(hals, "running", 4_000)
         }
         var back = waitCameras(ctx, present = true, timeoutMs = 6_000)
@@ -225,23 +242,49 @@ object PrivacyGuard {
      * after a moment, the cut-off waits for [PrivacyWatch] to see it closed.
      */
     private suspend fun cutCameras(ctx: Context, hals: List<String>, reason: String): Result {
+        // a HAL that was just (re)started is still probing its sensors and being enumerated by
+        // cameraserver: let it finish first
+        val sinceStart = SystemClock.elapsedRealtime() - halStartedAt
+        if (sinceStart in 0 until HAL_SETTLE_MS) {
+            waitCameras(ctx, present = true, timeoutMs = 4_000)
+            delay(HAL_SETTLE_MS - (SystemClock.elapsedRealtime() - halStartedAt).coerceIn(0L, HAL_SETTLE_MS))
+        }
         var idled = emptyList<String>()
         if (CameraUse.openIds(ctx).isNotEmpty()) {
             idled = PrivacyParse.cameraClients(RootShell.run("dumpsys media.camera", 8_000).out).filter { it != ctx.packageName }
-            if (idled.isNotEmpty()) RootShell.run(idled.joinToString("; ") { "cmd media.camera set-uid-state $it idle" }, 6_000)
+            if (idled.isNotEmpty()) {
+                saveUids(ctx, idled) // reset even if this process dies before it gets to do it
+                RootShell.run(idled.joinToString("; ") { "cmd media.camera set-uid-state $it idle" }, 6_000)
+            }
             val closed = CameraUse.waitAllClosed(ctx, 2_500)
             PrivacyLog.add(ctx, "摄像头：有应用正在用相机（${idled.joinToString().ifEmpty { "未知" }}），${if (closed) "已让它正常关闭" else "2.5 秒内没有关闭"}")
             if (!closed) {
-                resetUid(idled)
+                resetUid(ctx, idled)
                 setNote(ctx, Shield.CAMERA, "已遮黑·相机关闭后断流")
                 return Result(true, "摄像头已遮黑；有应用正占着相机，它一关闭就自动断流")
             }
         }
+        // closed is not finished: the HAL may still be tearing down a session or processing a photo
+        // in the background (Xiaomi's bgservice lives in the same process). Wait until it is idle.
+        val quiet = waitHalQuiet()
+        if (!quiet) PrivacyLog.add(ctx, "摄像头：相机服务 4 秒内没有完全空闲，仍然继续")
+        // last look right before stopping: an app opening a camera just now keeps it
+        if (CameraUse.openIds(ctx).isNotEmpty()) {
+            resetUid(ctx, idled)
+            setNote(ctx, Shield.CAMERA, "已遮黑·相机关闭后断流")
+            return Result(true, "摄像头已遮黑；有应用刚打开了相机，它一关闭就自动断流")
+        }
+        logHostedOnce(ctx, hals)
+        val serverBefore = RootShell.run("pidof cameraserver", 3_000).out.trim()
         RootShell.run(hals.joinToString("; ") { "setprop ctl.stop ${RootShell.q(it)}" }, 5_000)
         val stopped = waitSvc(hals, "stopped", 3_000)
         // the idle mark kept the app from reopening the camera until the HAL was gone
-        resetUid(idled)
+        resetUid(ctx, idled)
         val gone = waitCameras(ctx, present = false, timeoutMs = 2_500)
+        val serverAfter = RootShell.run("pidof cameraserver", 3_000).out.trim()
+        if (serverBefore.isNotEmpty() && serverAfter.isNotEmpty() && serverBefore != serverAfter) {
+            PrivacyLog.add(ctx, "摄像头：cameraserver 重启了（$serverBefore → $serverAfter），可能有应用在停止的瞬间打开了相机")
+        }
         PrivacyLog.add(ctx, "摄像头：$reason，停止 ${hals.joinToString()} → ${if (stopped) "已停止" else "未确认停止"}，系统里的相机${if (gone) "已消失" else "还在"}")
         return if (stopped && gone) {
             setNote(ctx, Shield.CAMERA, "已断流")
@@ -252,8 +295,89 @@ object PrivacyGuard {
         }
     }
 
-    private suspend fun resetUid(pkgs: List<String>) {
-        if (pkgs.isNotEmpty()) RootShell.run(pkgs.joinToString("; ") { "cmd media.camera reset-uid-state $it" }, 6_000)
+    @Volatile private var halStartedAt = -HAL_SETTLE_MS
+    private const val HAL_SETTLE_MS = 3_000L
+
+    /** turns every torch off and waits for the system to confirm; returns the ids that were on */
+    private suspend fun torchesOff(ctx: Context): List<String> {
+        val cm = ctx.getSystemService(CameraManager::class.java) ?: return emptyList()
+        val on = java.util.Collections.synchronizedSet(HashSet<String>())
+        val main = Handler(Looper.getMainLooper())
+        val cb = object : CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                if (enabled) on.add(cameraId) else on.remove(cameraId)
+            }
+        }
+        return try {
+            runCatching { cm.registerTorchCallback(cb, main) }.getOrElse { return emptyList() }
+            delay(200) // the current states arrive right after registering
+            val ids = on.toList()
+            for (id in ids) runCatching { cm.setTorchMode(id, false) }
+            val end = SystemClock.elapsedRealtime() + 1_000
+            while (on.isNotEmpty() && SystemClock.elapsedRealtime() < end) delay(50)
+            ids
+        } finally {
+            runCatching { cm.unregisterTorchCallback(cb) }
+        }
+    }
+
+    /** the camera HAL processes use (almost) no CPU for two samples in a row; false after 4 s */
+    private suspend fun waitHalQuiet(): Boolean {
+        val pids = PrivacyParse.cameraHalPids(RootShell.run("ps -A -o PID,NAME", 5_000).out)
+        if (pids.isEmpty()) return true
+        val cmd = pids.joinToString("; ") { "echo \"$it $(cat /proc/$it/stat 2>/dev/null)\"" }
+        var last = PrivacyParse.cpuTicks(RootShell.run(cmd, 3_000).out)
+        var calm = 0
+        val end = SystemClock.elapsedRealtime() + 4_000
+        while (SystemClock.elapsedRealtime() < end) {
+            delay(300)
+            val now = PrivacyParse.cpuTicks(RootShell.run(cmd, 3_000).out)
+            val busyTicks = now.entries.sumOf { (pid, t) -> t - (last[pid] ?: t) }
+            last = now
+            // 2 ticks (20 ms) of CPU in 300 ms: the occasional housekeeping, nothing being processed
+            calm = if (busyTicks <= 2) calm + 1 else 0
+            if (calm >= 2) return true
+        }
+        return false
+    }
+
+    private var hostedLogged = false
+
+    /** once: what else lives in the HAL process (stopping it stops those too) */
+    private suspend fun logHostedOnce(ctx: Context, hals: List<String>) {
+        if (hostedLogged) return
+        hostedLogged = true
+        val rc = RootShell.run(
+            hals.joinToString("; ") { svc ->
+                "for f in /vendor/etc/init/*.rc /odm/etc/init/*.rc /system/etc/init/*.rc; do " +
+                    "sed -n '/^service ${svc.replace("/", "")} /,/^service /p' \"\$f\" 2>/dev/null; done"
+            },
+            6_000,
+        ).out
+        val names = PrivacyParse.rcInterfaces(rc).filter { it != "ICameraProvider" }
+        if (names.isNotEmpty()) PrivacyLog.add(ctx, "摄像头：相机服务进程同时提供 ${names.joinToString()}，断流期间它们也不可用")
+    }
+
+    // set-uid-state overrides last until cameraserver restarts: remember them until reset
+    private const val KEY_IDLED = "camera_idled"
+
+    private fun saveUids(ctx: Context, pkgs: List<String>) {
+        val old = sp(ctx).getString(KEY_IDLED, null).orEmpty().split(',').filter { it.isNotBlank() }
+        sp(ctx).edit().putString(KEY_IDLED, (old + pkgs).distinct().joinToString(",")).commit()
+    }
+
+    private suspend fun resetSavedUids(ctx: Context) {
+        val saved = sp(ctx).getString(KEY_IDLED, null).orEmpty().split(',').filter { it.isNotBlank() }
+        if (saved.isEmpty()) return
+        PrivacyLog.add(ctx, "摄像头：撤销上次没来得及撤销的相机占用标记（${saved.joinToString()}）")
+        resetUid(ctx, saved)
+    }
+
+    private suspend fun resetUid(ctx: Context, pkgs: List<String>) {
+        if (pkgs.isEmpty()) return
+        RootShell.run(pkgs.joinToString("; ") { "cmd media.camera reset-uid-state $it" }, 6_000)
+        val left = sp(ctx).getString(KEY_IDLED, null).orEmpty().split(',').filter { it.isNotBlank() && it !in pkgs }
+        sp(ctx).edit().putString(KEY_IDLED, left.joinToString(",")).commit()
     }
 
     private fun savedHals(ctx: Context) = sp(ctx).getString("camera_hals", null).orEmpty().split(' ').filter { it.isNotBlank() }
@@ -318,7 +442,9 @@ object PrivacyGuard {
                     return
                 }
                 restops.addLast(now)
-                PrivacyLog.add(app, "摄像头：相机服务被重新拉起（${running.joinToString()}），再次停止")
+                halStartedAt = SystemClock.elapsedRealtime()
+                val who = RootShell.run("dmesg 2>/dev/null | grep -iE 'control message.*(camera|provider)' | tail -2", 4_000).out.trim()
+                PrivacyLog.add(app, "摄像头：相机服务被重新拉起（${running.joinToString()}），再次停止" + if (who.isNotEmpty()) "；来源：$who" else "")
             }
             cutCameras(app, hals, reason = if (pending) "相机已关闭，继续断流" else "被拉起后再次断流")
         }
@@ -429,6 +555,7 @@ object PrivacyGuard {
         }
         if (!RootShell.available()) return
         runCatching { syncBootScript(app) }
+        runCatching { mutex.withLock { resetSavedUids(app) } }
         if (wanted(app, Shield.CAMERA)) {
             val hals = savedHals(app)
             if (hals.isNotEmpty() && svcStates(hals).values.any { it == "running" }) {
@@ -498,10 +625,24 @@ if [ ! -e "${'$'}1" ]; then
     exit 0
 fi
 [ -f "${'$'}D/camera" ] || exit 0
-for s in ${'$'}(cat "${'$'}D/camera"); do
-    setprop ctl.stop "${'$'}s"
-done
-echo "${'$'}(date '+%m-%d %H:%M:%S') boot: stopped ${'$'}(tr '\n' ' ' < "${'$'}D/camera")" >> "${'$'}D/boot.log"
+# wait for cameraserver to have enumerated the cameras (stopping the HAL in the middle of that
+# leaves cameraserver needing a restart later), then a moment for the HAL to settle; in the
+# background, so the boot stage isn't held up
+(
+    i=0
+    while [ ${'$'}i -lt 30 ]; do
+        if [ "${'$'}(getprop init.svc.cameraserver)" = running ] && dumpsys media.camera 2>/dev/null | grep -q 'Number of camera devices: [1-9]'; then
+            break
+        fi
+        sleep 1
+        i=${'$'}((i + 1))
+    done
+    sleep 2
+    for s in ${'$'}(cat "${'$'}D/camera"); do
+        setprop ctl.stop "${'$'}s"
+    done
+    echo "${'$'}(date '+%m-%d %H:%M:%S') boot: stopped ${'$'}(tr '\n' ' ' < "${'$'}D/camera") after ${'$'}{i}s" >> "${'$'}D/boot.log"
+) &
 """.trimStart()
 }
 

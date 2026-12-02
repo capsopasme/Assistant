@@ -8,8 +8,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorSpace
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -33,7 +35,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 
@@ -49,19 +53,26 @@ class ShotTriggerReceiver : BroadcastReceiver() {
 
 /**
  * A screenshot with what's sensitive masked: root screencap (before any window of ours exists),
- * then on the phone the text with each character's position (PP-OCRv6) and the QR codes /
- * barcodes (ZXing), [Pii] picks what to cover, and the covered picture is saved — the unmasked
- * screenshot is never written anywhere. A thumbnail offers the editor (toggle a mask, add one,
- * share, delete); the pixels under each mask are kept in memory until then, so a wrong mask can
- * be taken back, and are dropped with the thumbnail.
+ * then the native core in the OCR process plans the masks (QR codes / barcodes first, then text
+ * with each character's position, the rules, and a re-read of every masked line so nothing stays
+ * readable — see cpp/core/masker.h), and the covered picture is saved: the unmasked screenshot is
+ * never written anywhere, and when the analysis fails nothing is saved. A thumbnail offers the
+ * editor (toggle a mask, add one, share, delete); the pixels under each mask are kept in memory
+ * until then, so a wrong mask can be taken back, and are dropped with the thumbnail.
  */
 object MaskedShot {
     private const val TAG = "MaskedShot"
     const val ACTION = "io.github.capsopasme.assistant.action.MASKED_SHOT"
     const val MODE_SHOT = "shot"
 
-    /** one mask: where, why, whether it is applied, and the original pixels under it */
-    class Item(val box: Box, val kind: Pii.Kind, var on: Boolean, val original: Bitmap)
+    /**
+     * One mask: where, why, whether it is applied, the original pixels under it, and how it is drawn
+     * ([fill] / [fill2] as colour longs in the screenshot's own colour space; fill2: gradient end).
+     */
+    class Item(
+        val box: Box, val kind: Pii.Kind, var on: Boolean, val original: Bitmap,
+        val fill: Long, val fill2: Long?, val radius: Float,
+    )
 
     /** the screenshot being shown / edited: [bmp] always shows the masks that are on */
     class Shot(val bmp: Bitmap, val items: MutableList<Item>, var uri: Uri?, val tookMs: Long) {
@@ -76,7 +87,6 @@ object MaskedShot {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val detached = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var busy = false
     @Volatile var current: Shot? = null
         private set
@@ -130,28 +140,39 @@ object MaskedShot {
     private suspend fun process(ctx: Context, prefs: Prefs, shot: Bitmap, t0: Long): Boolean {
         val w = shot.width
         val h = shot.height
-        val (found, pkg, lineCount) = coroutineScope {
+        val config = JSONObject()
+            .put("keywords", JSONArray(prefs.shotKeywords))
+            .put("orderNumbers", true)
+            .put("colloquialNames", true)
+            .put("verify", true)
+        val (plan, pkg) = coroutineScope {
             val pkg = async(Dispatchers.IO) { foregroundPackage() }
-            // ZXing can't be interrupted: it runs detached on a copy of the pixels, and a slow
-            // decode is simply not waited for
-            val pixels = withContext(Dispatchers.Default) { QrFinder.pixels(shot) }
-            val codes = detached.async { runCatching { QrFinder.find(pixels, w, h) }.onFailure { Log.w(TAG, "qr", it) }.getOrNull().orEmpty() }
-            val lines = try {
-                OcrEngine.readLines(ctx, shot)
+            val plan = try {
+                OcrEngine.planMasks(ctx, shot, config, withText = prefs.shotReport)
             } catch (e: OcrEngine.MissingModels) {
-                toast(ctx, "这个版本没有文字识别模型，只给二维码打码")
-                emptyList()
+                toast(ctx, "这个版本没有文字识别模型，没有保存截图")
+                null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // never save something that may still show what should have been covered
+                Log.w(TAG, "mask planning failed", e)
+                toast(ctx, "打码分析失败，没有保存截图（${e.message ?: e.javaClass.simpleName}）")
+                null
             } finally {
                 OcrEngine.scheduleRelease(ctx)
             }
-            val spans = Pii.find(lines, prefs.shotKeywords)
-            val qr = withTimeoutOrNull(QR_TIMEOUT_MS) { codes.await() }.orEmpty()
-            val all = Pii.masks(lines, spans, w, h) + qr.map { Pii.Mask(it, Pii.Kind.QR) }
-            Triple(Pii.mergeMasks(all, w, h), pkg.await(), lines.size)
+            plan to pkg.await()
         }
+        if (plan == null) return false
+        val cs = shot.colorSpace ?: ColorSpace.get(ColorSpace.Named.SRGB)
         val items = withContext(Dispatchers.Default) {
-            found.filter { it.box.w >= 2 && it.box.h >= 2 && it.box.l >= 0 && it.box.t >= 0 && it.box.r <= w && it.box.b <= h }
-                .map { m -> Item(m.box, m.kind, true, crop(shot, m.box)).also { paint(shot, it) } }
+            plan.masks.mapNotNull { m ->
+                val b = Pii.clamp(m.box, w, h)
+                if (b.w < 2 || b.h < 2) return@mapNotNull null
+                Item(b, Pii.kind(m.kind), true, crop(shot, b), colorLong(m.fill, cs), m.fill2?.let { colorLong(it, cs) }, m.radius.toFloat())
+                    .also { paint(shot, it) }
+            }
         }
         val uri = withContext(Dispatchers.IO) { ShotStore.save(ctx, shot, pkg) }
         if (uri == null) {
@@ -160,7 +181,8 @@ object MaskedShot {
             return false
         }
         val took = SystemClock.elapsedRealtime() - t0
-        Log.i(TAG, "masked screenshot: ${items.size} masks (${items.groupBy { it.kind.label }.mapValues { it.value.size }}), $lineCount lines, ${took}ms")
+        Log.i(TAG, "masked screenshot: ${items.size} masks (${items.groupBy { it.kind.label }.mapValues { it.value.size }}), ${took}ms")
+        if (prefs.shotReport) writeReport(ctx, plan.json, pkg, took)
         val s = Shot(shot, items.toMutableList(), uri, took)
         current?.takeIf { !it.editing }?.release()
         current = s
@@ -171,6 +193,28 @@ object MaskedShot {
             release(s)
         }
         return true
+    }
+
+    /** the self-check report (test pages): masks, recognized lines, timings */
+    private fun writeReport(ctx: Context, plan: JSONObject, pkg: String?, took: Long) {
+        runCatching {
+            plan.put("package", pkg ?: "").put("tookMs", took).put("at", System.currentTimeMillis())
+            reportFile(ctx).writeText(plan.toString(1))
+        }.onFailure { Log.w(TAG, "report", it) }
+    }
+
+    fun reportFile(ctx: Context) = File(ctx.noBackupFilesDir, "mask_report.json")
+
+    /** an RGB value from the native side (raw values of the screenshot) as a colour in its space */
+    private fun colorLong(rgb: Int, cs: ColorSpace): Long =
+        Color.pack(Color.red(rgb) / 255f, Color.green(rgb) / 255f, Color.blue(rgb) / 255f, 1f, cs)
+
+    /** a mask drawn by hand in the editor: coloured from its surroundings */
+    fun manualItem(bmp: Bitmap, b: Box): Item {
+        val bg = surrounding(bmp, b)
+        val lum = (0.299 * Color.red(bg) + 0.587 * Color.green(bg) + 0.114 * Color.blue(bg)) / 255.0
+        val c = if (lum > 0.5) shade(bg, 0.86f) else tint(bg, 0.16f)
+        return Item(b, Pii.Kind.MANUAL, true, crop(bmp, b), Color.pack(c), null, min(b.h / 4f, 8f))
     }
 
     /** opens the editor in the assistant's window (the thumbnail was tapped) */
@@ -214,20 +258,23 @@ object MaskedShot {
         return out
     }
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-
     /**
      * Covers [item] with an opaque rounded block in a tone of its surroundings (it reads as a
      * deliberate cover, not as a hole). Opaque on purpose: pixelation and blur of text can be
-     * undone, a solid block can't.
+     * undone, a solid block can't. The corner radius stays within the block's margin, so the
+     * corners never uncover what the block is for.
      */
     fun paint(bmp: Bitmap, item: Item) {
         val b = item.box
-        val bg = surrounding(bmp, b)
-        val lum = (0.299 * Color.red(bg) + 0.587 * Color.green(bg) + 0.114 * Color.blue(bg)) / 255.0
-        fill.color = if (lum > 0.5) shade(bg, 0.86f) else tint(bg, 0.16f)
-        val r = min(b.h / 3f, 14f)
-        Canvas(bmp).drawRoundRect(RectF(b.l.toFloat(), b.t.toFloat(), b.r.toFloat(), b.b.toFloat()), r, r, fill)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val f2 = item.fill2
+        if (f2 != null && b.w > 1) {
+            p.shader = LinearGradient(b.l.toFloat(), 0f, b.r.toFloat(), 0f, item.fill, f2, Shader.TileMode.CLAMP)
+        } else {
+            p.setColor(item.fill)
+        }
+        val r = item.radius
+        Canvas(bmp).drawRoundRect(RectF(b.l.toFloat(), b.t.toFloat(), b.r.toFloat(), b.b.toFloat()), r, r, p)
     }
 
     /** puts the original pixels back (a mask switched off in the editor) */
@@ -276,6 +323,5 @@ object MaskedShot {
         scope.launch { Toast.makeText(ctx.applicationContext, text, Toast.LENGTH_SHORT).show() }
     }
 
-    private const val QR_TIMEOUT_MS = 1_500L
     private const val THUMB_GONE_MS = 90L // a few frames for SurfaceFlinger to drop the window
 }

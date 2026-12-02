@@ -1,83 +1,47 @@
 #!/usr/bin/env bash
-# Fetches the PP-OCRv6 small models (official ONNX exports from PaddlePaddle on Hugging Face) into
-# app/src/main/assets/ocr, writes the recognizer's dictionary as keys.txt, and smoke-tests the
-# pair with the same pre/post-processing as the app (BGR order, normalization, CTC layout), so a
-# model update that changes any of that fails the build instead of shipping garbage.
+# Puts the OCR models into app/src/main/assets/ocr (det.mnn, rec.mnn, keys.txt), each checked
+# against its SHA-256:
+#  - PP-OCRv6 small, official MNN conversion: the release asset "ocr-models-ppocrv6-small-mnn"
+#    of this repository (uploaded once; see README "构建");
+#  - the recognizer's dictionary from PaddleOCR at a pinned commit (18708 entries; the recognizer
+#    has entries + blank + space classes).
+# Whether the pair really reads text is checked afterwards by the host test (tools/masktest), which
+# runs the very native code of the app on rendered screens.
 #
-#   .github/scripts/fetch-ocr-models.sh            (needs curl, python3; pip packages installed on demand)
+#   .github/scripts/fetch-ocr-models.sh [DEST]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-OUT=app/src/main/assets/ocr
-HF=https://huggingface.co/PaddlePaddle
+OUT=${1:-app/src/main/assets/ocr}
+REPO=${GITHUB_REPOSITORY:-capsopasme/Assistant}
+TAG=ocr-models-ppocrv6-small-mnn
+PADDLE_COMMIT=dab3fe35379033fdcb2d0e9572fac0b36c9a9ebf
 mkdir -p "$OUT"
 
-fetch() { # url dest
-  [ -s "$2" ] && return 0
-  curl -fSL --retry 4 --retry-delay 5 -o "$2.part" "$1"
+fetch() { # url dest sha256
+  if [ -s "$2" ] && echo "$3  $2" | sha256sum -c --status; then return 0; fi
+  rm -f "$2"
+  if ! curl -fSL --retry 4 --retry-delay 5 -o "$2.part" "$1"; then
+    echo "::error title=OCR models::download failed: $1" >&2
+    if [[ "$1" == *"/releases/download/"* ]]; then
+      echo "::error title=OCR models::Create the release '$TAG' in $REPO and upload PP-OCRv6_det_small.mnn and PP-OCRv6_rec_small.mnn to it (README, 构建)." >&2
+    fi
+    exit 1
+  fi
+  if ! echo "$3  $2.part" | sha256sum -c --status; then
+    echo "::error title=OCR models::checksum mismatch for $1 (got $(sha256sum "$2.part" | cut -d' ' -f1))" >&2
+    exit 1
+  fi
   mv "$2.part" "$2"
 }
-fetch "$HF/PP-OCRv6_small_det_onnx/resolve/main/inference.onnx" "$OUT/det.onnx"
-fetch "$HF/PP-OCRv6_small_rec_onnx/resolve/main/inference.onnx" "$OUT/rec.onnx"
-fetch "$HF/PP-OCRv6_small_rec_onnx/resolve/main/inference.yml" "$OUT/rec.yml.tmp"
 
-python3 -m pip install --quiet --disable-pip-version-check pyyaml onnxruntime numpy pillow >/dev/null
-
-python3 - "$OUT" <<'PY'
-import sys, os, yaml, numpy as np, onnxruntime as ort
-from PIL import Image, ImageDraw, ImageFont
-out = sys.argv[1]
-y = yaml.safe_load(open(os.path.join(out, "rec.yml.tmp"), encoding="utf-8"))
-chars = y["PostProcess"]["character_dict"]
-assert all("\n" not in c for c in chars), "dictionary entry with a newline"
-with open(os.path.join(out, "keys.txt"), "w", encoding="utf-8", newline="\n") as f:
-    f.write("\n".join(chars) + "\n")
-os.remove(os.path.join(out, "rec.yml.tmp"))
-
-det = ort.InferenceSession(os.path.join(out, "det.onnx"), providers=["CPUExecutionProvider"])
-rec = ort.InferenceSession(os.path.join(out, "rec.onnx"), providers=["CPUExecutionProvider"])
-classes = rec.get_outputs()[0].shape[-1]
-print(f"dict {len(chars)} entries, rec classes {classes}")
-assert classes in (len(chars) + 1, len(chars) + 2), "dictionary does not match the recognizer"
-
-# a test image: dark text on white, like a screen
-img = Image.new("RGB", (720, 200), "white")
-font = None
-for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf"]:
-    if os.path.exists(p): font = ImageFont.truetype(p, 44)
-if font is None: font = ImageFont.load_default(size=44)
-ImageDraw.Draw(img).text((40, 70), "Hello OCR 2026", fill=(20, 20, 20), font=font)
-rgb = np.asarray(img).astype(np.float32)
-bgr = rgb[:, :, ::-1]
-
-# detector: BGR, ImageNet mean/std (as OcrEngine.detect)
-h, w = bgr.shape[:2]
-dh, dw = (h + 31) // 32 * 32, (w + 31) // 32 * 32
-pad = np.full((dh, dw, 3), 255, np.float32); pad[:h, :w] = bgr
-x = (pad / 255.0 - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
-prob = det.run(None, {det.get_inputs()[0].name: x.transpose(2, 0, 1)[None].astype(np.float32)})[0][0, 0]
-ys, xs = np.where(prob > 0.2)
-assert len(xs) > 0, "detector found nothing"
-l, t, r, b = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
-d = (r - l) * (b - t) * 1.4 / (2 * ((r - l) + (b - t)))
-l, t, r, b = int(max(0, l - d)), int(max(0, t - d)), int(min(w, r + d)), int(min(h, b + d))
-print(f"det box {l},{t},{r},{b}  mean prob {prob[prob > 0.2].mean():.2f}")
-
-# recognizer: height 48, (v/255-0.5)/0.5, BGR, zero padding to >= 320 (as OcrEngine.recBatch)
-crop = img.crop((l, t, r, b))
-rw = int(np.ceil(48 * crop.width / crop.height))
-W = max(320, rw)
-line = np.asarray(crop.resize((rw, 48), Image.BILINEAR)).astype(np.float32)[:, :, ::-1]
-inp = np.zeros((1, 3, 48, W), np.float32)
-inp[0, :, :, :rw] = (line / 255.0 - 0.5).transpose(2, 0, 1) / 0.5
-o = rec.run(None, {rec.get_inputs()[0].name: inp})[0][0]
-idx = o.argmax(-1)
-text, prev = "", -1
-for i in idx:
-    if i != 0 and i != prev:
-        text += chars[i - 1] if i - 1 < len(chars) else " "
-    prev = i
-print(f"recognized: {text!r}  (row sum {o[0].sum():.3f}: {'probabilities' if abs(o[0].sum()-1) < 0.02 else 'logits'})")
-assert "OCR" in text and "2026" in text, "smoke test failed: preprocessing or dictionary mismatch"
-PY
+fetch "https://github.com/$REPO/releases/download/$TAG/PP-OCRv6_det_small.mnn" "$OUT/det.mnn" \
+  a41bcf051c24b67c46172005915f8b8f6a0272cb30b11bf9f16cca4231d21ee1
+fetch "https://github.com/$REPO/releases/download/$TAG/PP-OCRv6_rec_small.mnn" "$OUT/rec.mnn" \
+  3ed704bdc5495002225237444384437617777bd962fa048d5d09d1444b98564b
+fetch "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/$PADDLE_COMMIT/ppocr/utils/dict/ppocrv6_dict.txt" "$OUT/keys.txt" \
+  b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d
+n=$(grep -c '' "$OUT/keys.txt")
+[ "$n" -eq 18708 ] || { echo "::error title=OCR models::dictionary has $n entries, expected 18708" >&2; exit 1; }
+# the old ONNX models must not linger in a cached assets directory
+rm -f "$OUT"/*.onnx
 ls -l "$OUT"
-sha256sum "$OUT"/*

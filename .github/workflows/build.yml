@@ -33,6 +33,65 @@ env:
   RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
 
 jobs:
+  # The app's native core (OCR + masking) built for the host and run on rendered test screens:
+  # every sensitive character must be fully covered, no control value touched (tools/masktest).
+  native-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build fonts-noto-cjk >/dev/null
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --disable-pip-version-check playwright numpy pillow
+
+      - name: Cache native dependencies
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: native-deps-host-${{ runner.os }}-${{ hashFiles('.github/scripts/build-native-deps.sh') }}
+
+      - name: Native dependencies (host)
+        run: .github/scripts/build-native-deps.sh --host
+
+      - name: Build host tools
+        run: |
+          cmake -S app/src/main/cpp -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DOCR_HOST_TOOLS=ON \
+            -DMNN_ROOT="$PWD/third_party/mnn/host" -DZXING_SRC="$PWD/third_party/zxing-cpp"
+          cmake --build build-host --target ocr_cli pii_test -j"$(nproc)"
+
+      - name: Detector tests
+        run: build-host/pii_test
+
+      - name: Cache OCR models
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/ocr
+          key: ocr-models-mnn-${{ hashFiles('.github/scripts/fetch-ocr-models.sh') }}
+
+      - name: OCR models
+        run: .github/scripts/fetch-ocr-models.sh
+
+      - name: Masking test on rendered screens
+        run: |
+          .venv/bin/python tools/masktest/render.py masktest-out --chrome "$(command -v google-chrome || command -v chromium)"
+          .venv/bin/python tools/masktest/evaluate.py masktest-out --cli build-host/ocr_cli --models app/src/main/assets/ocr \
+            --threads "$(nproc)" --out masktest-out/eval
+
+      - name: Upload masking results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: masktest
+          path: |
+            masktest-out/eval/*.png
+            masktest-out/eval/summary.json
+          if-no-files-found: ignore
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -80,17 +139,26 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Version $name ($code)"
 
+      - name: Cache native dependencies
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: native-deps-android-${{ runner.os }}-${{ hashFiles('.github/scripts/build-native-deps.sh') }}
+
+      - name: Native dependencies (MNN, zxing-cpp)
+        run: .github/scripts/build-native-deps.sh --android
+
+      - name: Unit tests and debug build (code, native library)
+        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PndkPath="$OCR_NDK_PATH"
+
       - name: Cache OCR models
         uses: actions/cache@v4
         with:
           path: app/src/main/assets/ocr
-          key: ocr-models-${{ hashFiles('.github/scripts/fetch-ocr-models.sh') }}
+          key: ocr-models-mnn-${{ hashFiles('.github/scripts/fetch-ocr-models.sh') }}
 
       - name: OCR models
         run: .github/scripts/fetch-ocr-models.sh
-
-      - name: Unit tests
-        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Signing key
         env:
@@ -98,7 +166,7 @@ jobs:
         run: .github/scripts/find-signing-key.sh
 
       - name: Build APK
-        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:assembleRelease -PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ steps.version.outputs.code }}
+        run: .github/scripts/run-logged.sh ./gradlew --no-daemon :app:assembleRelease -PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ steps.version.outputs.code }} -PndkPath="$OCR_NDK_PATH"
 
       - name: Check APK
         id: apk
@@ -117,9 +185,9 @@ jobs:
             echo "::error title=Signing::A release must not be signed with the debug key"
             exit 1
           fi
-          echo "--- OCR models"
-          unzip -lv "$apk" | grep -E 'assets/ocr/|lib/arm64-v8a/libonnxruntime' || true
-          for f in assets/ocr/det.onnx assets/ocr/rec.onnx assets/ocr/keys.txt lib/arm64-v8a/libonnxruntime.so; do
+          echo "--- OCR models and native core"
+          unzip -lv "$apk" | grep -E 'assets/ocr/|lib/arm64-v8a/' || true
+          for f in assets/ocr/det.mnn assets/ocr/rec.mnn assets/ocr/keys.txt lib/arm64-v8a/libocrcore.so; do
             unzip -l "$apk" "$f" >/dev/null || { echo "::error title=OCR::$f missing from the APK"; exit 1; }
           done
           mkdir -p dist

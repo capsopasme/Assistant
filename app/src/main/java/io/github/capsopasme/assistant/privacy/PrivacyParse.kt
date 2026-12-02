@@ -87,6 +87,39 @@ object PrivacyParse {
         return result
     }
 
+    /**
+     * CPU time (user + system, in clock ticks) of each process from `cat /proc/PID/stat` lines
+     * prefixed with the pid ("1234 1234 (provider-servic) S …"); the command name may contain spaces
+     * and parentheses, so the fields are counted after its last ')'.
+     */
+    fun cpuTicks(out: String): Map<Int, Long> {
+        val res = HashMap<Int, Long>()
+        for (line in out.lines()) {
+            val pid = line.trim().substringBefore(' ').toIntOrNull() ?: continue
+            val rest = line.substringAfterLast(')', "").trim().split(Regex("\\s+"))
+            // after ')': state(0) ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime(11) stime(12)
+            val ut = rest.getOrNull(11)?.toLongOrNull() ?: continue
+            val st = rest.getOrNull(12)?.toLongOrNull() ?: continue
+            res[pid] = ut + st
+        }
+        return res
+    }
+
+    /** pids of the phone's camera HAL processes in `ps -A -o PID,NAME` (not the USB / virtual ones) */
+    fun cameraHalPids(ps: String): List<Int> =
+        ps.lines().mapNotNull { l ->
+            val parts = l.trim().split(Regex("\\s+"))
+            val pid = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+            val name = parts.getOrNull(1)?.lowercase() ?: return@mapNotNull null
+            pid.takeIf { "camera" in name && "provider" in name && !Regex("external|uvc|virtual|usb").containsMatchIn(name) }
+        }
+
+    /** "interface" lines of an init .rc service block → short names of what the process also serves */
+    fun rcInterfaces(rc: String): List<String> =
+        Regex("^\\s*interface\\s+(?:aidl\\s+)?(\\S+)", RegexOption.MULTILINE).findAll(rc)
+            .map { it.groupValues[1].substringBefore('@').substringBefore('/').substringAfterLast('.') }
+            .distinct().toList()
+
     /** `name=value` lines (our own `echo "k=$(settings get …)"`) → map; "null" stays "null" */
     fun keyValues(out: String): Map<String, String> =
         out.lines().mapNotNull { l ->

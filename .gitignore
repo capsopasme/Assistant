@@ -19,3 +19,6 @@
 
 # OCR models, fetched by .github/scripts/fetch-ocr-models.sh
 /app/src/main/assets/ocr/
+
+# native dependencies, built by .github/scripts/build-native-deps.sh
+/third_party/
