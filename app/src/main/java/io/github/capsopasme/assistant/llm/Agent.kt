@@ -95,6 +95,9 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
 
             val round = mutableListOf<ActionResult>()
             var needsModel = false
+            // a screenshot read_screen took: a tool message carries text only (an image in it is
+            // refused, HTTP 400), so the picture follows as a user message after this round's results
+            var look: JSONObject? = null
             for (call in reply.toolCalls) {
                 when (call.name) {
                     "read_screen" -> {
@@ -114,7 +117,12 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                             if (sc != null) lookedThisRun = true
                             when {
                                 sc == null -> JSONObject().put("ok", false).put("message", "现在看不了屏幕（锁屏、没有 root 或不是默认助理）").toString()
-                                images && sc.jpeg != null -> screenContent(sc, true, "屏幕内容（${sc.timeText()} 截取）：")
+                                images && sc.jpeg != null -> {
+                                    look = JSONObject().put("role", "user")
+                                        .put("content", screenContent(sc, true, "这是 read_screen 刚截取的屏幕（${sc.timeText()}）："))
+                                    JSONObject().put("ok", true)
+                                        .put("message", "已截屏（${sc.timeText()}）：截图和识别出的文字在下一条消息里").toString()
+                                }
                                 else -> sc.describe()
                             }
                         }
@@ -138,6 +146,7 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                 if (result.candidates.isNotEmpty()) content.put("candidates", JSONArray(result.candidates))
                 add(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", content.toString()))
             }
+            look?.let { add(it) }
             // Everything worked: the results already say what happened (they are read back from
             // the phone), so a second round trip would only rephrase them and cost a second or
             // more. Only failures, ambiguities and a look at the screen go back to the model.
