@@ -331,6 +331,7 @@ bool repairOne(const S& digits, const std::vector<int>& pos, const std::vector<C
         if (a >= 0xFF10 && a <= 0xFF19) a = a - 0xFEE0;
         if (a == U'O' || a == U'o') a = U'0';
         if (a == U'l' || a == U'I' || a == U'|') a = U'1';
+        if (a == U'x' || a == U'\u00D7') a = U'X';  // the check character read as a small x / times sign
         if (!(isDigit(a) || (a == U'X' && k == 17))) continue;
         S d2 = digits;
         d2[k] = a;
@@ -374,6 +375,9 @@ void numericTokens(const S& t, const NumRun& r, const std::vector<CharInfo>& inf
                 bool date = idDateOk(id);
                 if (date && idChecksum(id)) add(18, K_ID, 3);
                 else if (date && repairOne(id, posOf(i, 18), info, [](const S& d) { return idChecksum(d); })) add(18, K_ID, 3);
+                // a misread digit of the birth date: one runner-up that makes date and checksum right
+                else if (!date && repairOne(id, posOf(i, 18), info, [](const S& d) { return idDateOk(d) && idChecksum(d); }))
+                    add(18, K_ID, 3);
                 else if (idCtx && date) add(18, K_ID, 2);
                 else if (idStrong) add(18, K_ID, 1);
             } else if (idStrong) add(18, K_ID, 1);

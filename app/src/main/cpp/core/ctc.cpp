@@ -1,5 +1,7 @@
 #include "ctc.h"
 
+#include <cmath>
+
 namespace oc {
 
 static char32_t classChar(int c, const std::u32string& dict) {
@@ -33,11 +35,22 @@ RecText ctcDecode(const float* probs, int steps, int classes, const std::u32stri
         r.altConf[peakIdx] = bv < 0 ? 0 : bv;
         peakIdx = -1;
     };
+    // The rows are softmax probabilities (they sum to 1): a blank above 0.55 is then the largest of
+    // all 18,710 classes without looking at the others (they share less than 0.46 even with the
+    // rounding of fp16 arithmetic), and most steps are blank. Checked on the
+    // first row, so a model giving raw scores instead still gets the full search everywhere.
+    bool probabilities = false;
+    {
+        double sum = 0;
+        for (int c = 0; c < classes; c++) sum += probs[c];
+        probabilities = std::abs(sum - 1.0) < 1e-2;
+    }
     for (int t = 0; t < steps; t++) {
         const float* row = probs + (size_t)t * classes;
         int best = 0;
         float bv = row[0];
-        for (int c = 1; c < classes; c++) if (row[c] > bv) { bv = row[c]; best = c; }
+        if (!(probabilities && bv > 0.55f))
+            for (int c = 1; c < classes; c++) if (row[c] > bv) { bv = row[c]; best = c; }
         if (best != 0 && best == prev && peakIdx >= 0) {
             r.u1[peakIdx] = std::min(1.f, (t + 1) * stepFrac);
             if (bv > peakP) { peakP = bv; peakStep = t; r.charConf[peakIdx] = bv; }

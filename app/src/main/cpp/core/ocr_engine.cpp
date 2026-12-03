@@ -48,6 +48,8 @@ void OcrEngine::unload() {
     detProc_.reset();
     recProc_.reset();
     recHost_.reset();
+    detOut_.reset();
+    recOut_.reset();
     recTmp_.clear();
     recTmp_.shrink_to_fit();
     detW_ = detH_ = recW_ = recN_ = 0;
@@ -119,8 +121,11 @@ bool OcrEngine::runSession(MNN::Interpreter* net, MNN::Session* s, const Cancel*
         if (code != MNN::NO_ERROR) { lastError = (int)code; return false; }
         return true;
     }
+    // checked after each operator: false there stops the run (CALL_BACK_STOP); false before one
+    // would only skip that operator and go on through the rest of the network
+    auto go = [](const std::vector<MNN::Tensor*>&, const std::string&) { return true; };
     auto check = [cancel](const std::vector<MNN::Tensor*>&, const std::string&) { return !cancelled(cancel); };
-    auto code = net->runSessionWithCallBack(s, check, [](const std::vector<MNN::Tensor*>&, const std::string&) { return true; }, true);
+    auto code = net->runSessionWithCallBack(s, go, check, true);
     if (cancelled(cancel)) return false;
     if (code != MNN::NO_ERROR) { lastError = (int)code; return false; }
     return true;
@@ -142,6 +147,7 @@ std::vector<DetBox> OcrEngine::detect(const Image& im, const DetOptions& o, cons
         det_->resizeSession(detS_);
         detW_ = dw;
         detH_ = dh;
+        detOut_.reset();
         stats.resizes++;
     }
     MNN::CV::Matrix m;
@@ -154,8 +160,9 @@ std::vector<DetBox> OcrEngine::detect(const Image& im, const DetOptions& o, cons
         return none;
     }
     MNN::Tensor* out = det_->getSessionOutput(detS_, nullptr);
-    MNN::Tensor host(out, MNN::Tensor::CAFFE);
-    out->copyToHostTensor(&host);
+    if (!detOut_ || detOut_->shape() != out->shape()) detOut_.reset(new MNN::Tensor(out, MNN::Tensor::CAFFE));
+    out->copyToHostTensor(detOut_.get());
+    const MNN::Tensor& host = *detOut_;
     const int oh = host.height(), ow = host.width();
     auto boxes = dbBoxes(host.host<float>(), ow, oh, im.w, im.h, o.db);
     stats.detMs = nowMs() - t0;
@@ -196,6 +203,7 @@ void OcrEngine::recBatch(const Image& im, const Quad* const* qs, int n, int W, R
         recW_ = W;
         recN_ = n;
         recHost_.reset(MNN::Tensor::create<float>({n, kRecH, W, 3}, nullptr, MNN::Tensor::TENSORFLOW));
+        recOut_.reset();
         stats.resizes++;
     }
     float* hp = recHost_->host<float>();
@@ -226,8 +234,9 @@ void OcrEngine::recBatch(const Image& im, const Quad* const* qs, int n, int W, R
         return;
     }
     MNN::Tensor* o = rec_->getSessionOutput(recS_, nullptr);
-    MNN::Tensor host(o, MNN::Tensor::CAFFE);
-    o->copyToHostTensor(&host);
+    if (!recOut_ || recOut_->shape() != o->shape()) recOut_.reset(new MNN::Tensor(o, MNN::Tensor::CAFFE));
+    o->copyToHostTensor(recOut_.get());
+    const MNN::Tensor& host = *recOut_;
     const auto shape = host.shape();  // [n, T, C]
     if (shape.size() < 3 || shape[0] != n) {
         for (int b = 0; b < n; b++) out[b] = RecText();

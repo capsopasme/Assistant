@@ -53,6 +53,19 @@ int main() {
     // checks
     if (!luhn(U"6222021001112221") || luhn(U"6222021001112228")) { std::puts("luhn"); failures++; }
     if (!idChecksum(U"11010519900307232X") || idChecksum(U"110105199003072319")) { std::puts("id checksum"); failures++; }
+    // one-character repair: a birth-date digit misread (month 13), the recognizer's runner-up is
+    // the right one; and a check character whose runner-up is a small x
+    {
+        auto idSpan = [](const std::u32string& t, int pos, char32_t alt) {
+            std::vector<CharInfo> info(t.size());
+            info[pos].conf = 0.4f;
+            info[pos].alt = alt;
+            for (auto& sp : findPii(t, info, PiiOptions{})) if (sp.kind == K_ID && sp.s == 0 && sp.e == (int)t.size()) return true;
+            return false;
+        };
+        if (!idSpan(U"11010519901307232X", 10, U'0')) { std::puts("id repair: date digit"); failures++; }
+        if (!idSpan(U"110105199003072321", 17, U'x')) { std::puts("id repair: small x"); failures++; }
+    }
 
     std::vector<Case> cases = {
         // test.html, section 1-2 (as recognized on the phone and in Chrome)

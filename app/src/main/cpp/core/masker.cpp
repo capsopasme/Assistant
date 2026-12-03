@@ -309,18 +309,23 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
     MaskPlan plan;
     const double t0 = nowMs();
     // 1. codes, then cover them in a working copy so text detection never fuses them with text
+    // (no copy when there are none: most screens)
     plan.codes = findCodes(im, cancel);
     plan.stats.codesMs = nowMs() - t0;
-    Canvas work = Canvas::copyOf(im);
+    Canvas work;
+    Image wv = im;
     std::vector<Box> codeBoxes;
     for (auto& c : plan.codes) codeBoxes.push_back(c.box);
-    for (auto& c : plan.codes) {
-        Color bg = surroundings(im, c.box, codeBoxes, 0);
-        uint8_t rgb[3] = {(uint8_t)bg.r, (uint8_t)bg.g, (uint8_t)bg.b};
-        if (!bg.ok) rgb[0] = rgb[1] = rgb[2] = 255;
-        fillRoundRect(work, c.box, 0, rgb, rgb, false);
+    if (!plan.codes.empty()) {
+        work = Canvas::copyOf(im);
+        for (auto& c : plan.codes) {
+            Color bg = surroundings(im, c.box, codeBoxes, 0);
+            uint8_t rgb[3] = {(uint8_t)bg.r, (uint8_t)bg.g, (uint8_t)bg.b};
+            if (!bg.ok) rgb[0] = rgb[1] = rgb[2] = 255;
+            fillRoundRect(work, c.box, 0, rgb, rgb, false);
+        }
+        wv = work.view();
     }
-    const Image wv = work.view();
 
     // 2. text: detect, then read the lines grouped by input width (fewer session re-plans)
     const double t1 = nowMs();
