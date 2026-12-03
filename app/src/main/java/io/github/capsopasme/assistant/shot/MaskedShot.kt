@@ -277,9 +277,20 @@ object MaskedShot {
         Canvas(bmp).drawRoundRect(RectF(b.l.toFloat(), b.t.toFloat(), b.r.toFloat(), b.b.toFloat()), r, r, p)
     }
 
-    /** puts the original pixels back (a mask switched off in the editor) */
-    fun unpaint(bmp: Bitmap, item: Item) {
+    /**
+     * Puts the original pixels back (a mask switched off in the editor). Those pixels also cover
+     * the part of any overlapping mask (another detection, a block drawn by hand) under [item]:
+     * every mask of [all] that is still on and shares part of the area is painted again, so
+     * switching one block off never uncovers what another one hides.
+     */
+    fun unpaint(bmp: Bitmap, item: Item, all: List<Item>) {
         Canvas(bmp).drawBitmap(item.original, item.box.l.toFloat(), item.box.t.toFloat(), null)
+        val b = item.box
+        for (o in all) {
+            if (o === item || !o.on) continue
+            val ob = o.box
+            if (ob.l < b.r && b.l < ob.r && ob.t < b.b && b.t < ob.b) paint(bmp, o)
+        }
     }
 
     /** the average colour just outside [b]'s edges */

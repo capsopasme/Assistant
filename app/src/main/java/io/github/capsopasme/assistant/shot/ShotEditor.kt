@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -102,14 +103,34 @@ class ShotEditor(
         host.close()
     }
 
+    private var sharing = false
+
     private fun share() {
-        if (closed) return
+        if (closed || sharing) return
         val app = context.applicationContext
         val uri = shot.uri ?: return
-        val dirty = shot.dirty
-        shot.dirty = false
+        // the edits are written from a copy: the editor stays open (and paints on shot.bmp) while
+        // the file is written, and leaving it releases shot.bmp
+        val snap = if (shot.dirty) runCatching { shot.bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() else null
+        if (shot.dirty && snap == null) {
+            Toast.makeText(app, "内存不足，没有分享", Toast.LENGTH_SHORT).show()
+            return
+        }
+        sharing = true
+        if (snap != null) shot.dirty = false
         AppScope.launch {
-            if (dirty) withContext(Dispatchers.IO) { ShotStore.write(app, uri, shot.bmp) }
+            if (snap != null) {
+                val ok = withContext(Dispatchers.IO) {
+                    try { ShotStore.write(app, uri, snap) } finally { snap.recycle() }
+                }
+                if (!ok) {
+                    // the file still holds the earlier version: sharing it would leave the new blocks out
+                    shot.dirty = true
+                    sharing = false
+                    Toast.makeText(app, "保存修改失败，没有分享", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+            }
             val send = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             send.clipData = ClipData.newRawUri("截图", uri)
@@ -241,7 +262,7 @@ class ShotEditor(
             val by = ((y - dst.top) / scale).toInt()
             val pad = (8 / scale).toInt()
             val item = shot.items.lastOrNull { bx >= it.box.l - pad && bx <= it.box.r + pad && by >= it.box.t - pad && by <= it.box.b + pad } ?: return
-            if (item.on) MaskedShot.unpaint(shot.bmp, item) else MaskedShot.paint(shot.bmp, item)
+            if (item.on) MaskedShot.unpaint(shot.bmp, item, shot.items) else MaskedShot.paint(shot.bmp, item)
             item.on = !item.on
             shot.dirty = true
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
