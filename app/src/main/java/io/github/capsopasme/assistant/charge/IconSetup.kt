@@ -92,10 +92,15 @@ object IconSetup {
             append("desc=旁路供电\n")
         }
         val path = ChgCtl.ICON_CONF
+        // Unchanged content is normally left alone: a rewrite makes the daemon reload (icon blinks
+        // once). But the daemon only reloads on a change, so when it has not loaded the file (it
+        // rejected it, or disabled the icon after failed calls) the same content must be rewritten,
+        // otherwise "regenerate" can never recover it.
+        val loaded = ChgCtl.status()?.iconOk == true
+        val keepSame = if (loaded) "cmp -s $path.tmp $path" else "false"
         val w = RootShell.run(
-            // unchanged content is left alone: a rewrite makes the daemon reload (icon blinks once)
             "printf '%s' ${RootShell.q(conf)} > $path.tmp && chmod 0600 $path.tmp && " +
-                "{ if cmp -s $path.tmp $path; then rm -f $path.tmp; else mv -f $path.tmp $path; fi; }",
+                "{ if $keepSame; then rm -f $path.tmp; else mv -f $path.tmp $path; fi; }",
             8_000,
         )
         if (!w.ok) return fail("写入 $path 失败：${w.out}")
@@ -109,7 +114,7 @@ object IconSetup {
             st.proto < ChgCtl.PROTO -> return fail("ChgCtl 版本过旧（${st.version}），需要 v1.3.0 以上")
             !st.iconCfg -> lines.append("! 已生成，但模块里「状态栏旁路图标」是关闭的\n")
             st.iconOk -> lines.append("✓ ChgCtl 已载入图标配置（插着电且电池保持不充时显示）\n")
-            else -> return fail("ChgCtl 没有接受图标配置，见模块日志")
+            else -> return fail("ChgCtl 没有接受图标配置，见模块日志（v1.3.1 及以前会误判 HyperOS 的调用结果，请更新到 v1.3.2）")
         }
         if (!quiet) Log.i(TAG, lines.toString())
         return Result(true, lines.toString().trim())
