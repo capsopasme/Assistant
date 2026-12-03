@@ -324,6 +324,126 @@ std::vector<CodeRegion> finderFallback(const std::vector<uint8_t>& lum, int w, i
                 out.push_back(CodeRegion{box, false, false, true});
             }
         }
+        // two finders on a diagonal (top-right and bottom-left), the corner one cut off: its
+        // place lies outside the picture, and a timing pattern runs from a finder towards it
+        for (size_t a = 0; a < fs.size(); a++) {
+            for (size_t b = a + 1; b < fs.size(); b++) {
+                if (used[a] || used[b]) continue;
+                const Finder &A = fs[a], &B = fs[b];
+                if (std::max(A.module, B.module) > std::min(A.module, B.module) * 1.4f) continue;
+                float L = std::hypot(B.x - A.x, B.y - A.y), m0 = (A.module + B.module) / 2;
+                if (L < m0 * 17 || L > m0 * 260) continue;
+                float mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+                float nx = -(B.y - A.y) / L, ny = (B.x - A.x) / L;
+                bool found = false;
+                for (int sgn = -1; sgn <= 1 && !found; sgn += 2) {
+                    Pt C{mx + sgn * nx * L / 2, my + sgn * ny * L / 2};      // the cut corner finder
+                    Pt D{mx - sgn * nx * L / 2, my - sgn * ny * L / 2};      // the opposite corner
+                    if (C.x >= 0 && C.y >= 0 && C.x < w && C.y < h) continue;  // must be out of view
+                    if (D.x < 0 || D.y < 0 || D.x >= w || D.y >= h) continue;
+                    for (int which = 0; which < 2 && !found; which++) {
+                        const Finder& P = which ? B : A;
+                        const Finder& Q = which ? A : B;
+                        float side = std::hypot(C.x - P.x, C.y - P.y);
+                        float ux = (C.x - P.x) / side, uy = (C.y - P.y) / side;
+                        float vx = (Q.x - C.x) / side, vy = (Q.y - C.y) / side;
+                        for (float f = 0.8f; f <= 1.21f && !found; f += 0.025f) {
+                            float m = m0 * f;
+                            int hit = 0, total = 0;
+                            for (int k = 0;; k++) {
+                                float x = P.x + ux * (5 + k) * m + vx * 3 * m, y = P.y + uy * (5 + k) * m + vy * 3 * m;
+                                int xi = (int)std::lround(x), yi = (int)std::lround(y);
+                                if (xi < 0 || yi < 0 || xi >= w || yi >= h) break;
+                                total++;
+                                if ((bin[(size_t)yi * w + xi] != 0) == (k % 2 == 0)) hit++;
+                            }
+                            if (total < 5 || (float)hit / total < 0.85f) continue;
+                            float e = 5.5f * m * 1.42f;
+                            Pt c[4] = {Pt{A.x, A.y}, Pt{B.x, B.y}, C, D};
+                            float l = 1e9f, r = -1e9f, t = 1e9f, bt = -1e9f;
+                            for (auto& p : c) { l = std::min(l, p.x); r = std::max(r, p.x); t = std::min(t, p.y); bt = std::max(bt, p.y); }
+                            Box box = clampBox(Box{(int)(l - e), (int)(t - e), (int)std::ceil(r + e), (int)std::ceil(bt + e)}, w, h);
+                            float share = darkShare(bin, w, box);
+                            if (share < 0.2f || share > 0.75f || overlapsAny(known, out, box)) continue;
+                            used[a] = used[b] = true;
+                            found = true;
+                            if (gMaskDebug)
+                                std::fprintf(stderr, "code: 2 diagonal finders + timing (%s) m=%.1f box %d,%d-%d,%d share %.2f\n",
+                                             modules == &dark ? "dark" : "light", m, box.l, box.t, box.r, box.b, share);
+                            out.push_back(CodeRegion{box, false, false, true});
+                        }
+                    }
+                }
+            }
+        }
+        // one finder, the other two cut off by the screen's edge (a code scrolled half out of
+        // view): the timing pattern running from it to that edge vouches for it
+        for (size_t a = 0; a < fs.size(); a++) {
+            if (used[a]) continue;
+            const Finder& F = fs[a];
+            static const int dirs[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+            for (auto& d : dirs) {
+                bool found = false;
+                for (int side = -1; side <= 1 && !found; side += 2) {
+                    const int sx = -d[1] * side, sy = d[0] * side;
+                    // the module measured on the finder is a rough one (strokes bleed, inverted
+                    // codes most): try sizes around it
+                    float m = F.module, best = 0;
+                    int bestTotal = 0;
+                    float bestEdge = 1e9f;
+                    for (float f = 0.8f; f <= 1.21f; f += 0.025f) {
+                        float mm = F.module * f;
+                        int hit = 0, total = 0;
+                        float lastX = F.x, lastY = F.y;
+                        for (int k = 0;; k++) {
+                            float x = F.x + d[0] * (5 + k) * mm + sx * 3 * mm, y = F.y + d[1] * (5 + k) * mm + sy * 3 * mm;
+                            int xi = (int)std::lround(x), yi = (int)std::lround(y);
+                            if (xi < 0 || yi < 0 || xi >= w || yi >= h) break;
+                            total++;
+                            if ((bin[(size_t)yi * w + xi] != 0) == (k % 2 == 0)) hit++;
+                            lastX = x; lastY = y;
+                        }
+                        float score = total ? (float)hit / total : 0;
+                        if (total >= 6 && score > best) {
+                            best = score; m = mm; bestTotal = total;
+                            bestEdge = d[0] < 0 ? lastX : d[0] > 0 ? w - 1 - lastX : d[1] < 0 ? lastY : h - 1 - lastY;
+                        }
+                    }
+                    // the pattern has to run out at the edge (else the code is whole and was found)
+                    if (bestTotal < 6 || best < 0.85f || bestEdge > 1.5f * m) continue;
+                    // across: modules until a quiet zone of 4 light modules
+                    int across = 0, quiet = 0;
+                    for (int step = (int)(4 * m);; step++) {
+                        int xi = (int)std::lround(F.x + sx * step), yi = (int)std::lround(F.y + sy * step);
+                        if (xi < 0 || yi < 0 || xi >= w || yi >= h) { across = step; break; }
+                        if (bin[(size_t)yi * w + xi]) quiet = 0;
+                        else if (++quiet >= 4 * m) { across = step - quiet; break; }
+                        if (step > 200 * m) break;
+                    }
+                    if (across < 14 * m) continue;
+                    float e = 5.5f * m;
+                    float x0 = F.x - sx * e - (d[0] > 0 ? e : 0), x1 = F.x + sx * (across + 2.5f * m) + (d[0] < 0 ? e : 0);
+                    float y0 = F.y - sy * e - (d[1] > 0 ? e : 0), y1 = F.y + sy * (across + 2.5f * m) + (d[1] < 0 ? e : 0);
+                    if (d[0] < 0) x0 = 0; if (d[0] > 0) x1 = (float)w;
+                    if (d[1] < 0) y0 = 0; if (d[1] > 0) y1 = (float)h;
+                    if (sx == 0) { x0 = F.x - e; x1 = F.x + e; if (d[0] < 0) x0 = 0; if (d[0] > 0) x1 = (float)w; }
+                    if (sy == 0) { y0 = F.y - e; y1 = F.y + e; if (d[1] < 0) y0 = 0; if (d[1] > 0) y1 = (float)h; }
+                    Box box = clampBox(Box{(int)std::floor(std::min(x0, x1)), (int)std::floor(std::min(y0, y1)), (int)std::ceil(std::max(x0, x1)),
+                                           (int)std::ceil(std::max(y0, y1))}, w, h);
+                    if (box.w() < 16 || box.h() < 16) continue;
+                    float share = darkShare(bin, w, box);
+                    if (share < 0.25f || share > 0.75f) continue;
+                    if (overlapsAny(known, out, box)) continue;
+                    used[a] = true;
+                    found = true;
+                    if (gMaskDebug)
+                        std::fprintf(stderr, "code: 1 finder + timing to the edge (%s) m=%.1f box %d,%d-%d,%d share %.2f\n",
+                                     modules == &dark ? "dark" : "light", m, box.l, box.t, box.r, box.b, share);
+                    out.push_back(CodeRegion{box, false, false, true});
+                }
+                if (found) break;
+            }
+        }
     }
     return out;
 }
@@ -371,6 +491,15 @@ std::vector<CodeRegion> findCodes(const Image& im, const Cancel* cancel) {
             bool qrFamily = b.format() == ZXing::BarcodeFormat::QRCode || b.format() == ZXing::BarcodeFormat::MicroQRCode ||
                             b.format() == ZXing::BarcodeFormat::RMQRCode;
             if (!b.isValid() && !qrFamily) continue;
+            // an undecoded QR / Micro QR must still look like one: a square (rMQR is oblong)
+            if (!b.isValid() && b.format() != ZXing::BarcodeFormat::RMQRCode) {
+                auto len = [&](int i, int j) { return std::hypot((float)(p[i].x - p[j].x), (float)(p[i].y - p[j].y)); };
+                float s0 = len(0, 1), s1 = len(1, 2), s2 = len(2, 3), s3 = len(3, 0);
+                float lo = std::min({s0, s1, s2, s3}), hi = std::max({s0, s1, s2, s3});
+                float dx1 = (float)(p[1].x - p[0].x), dy1 = (float)(p[1].y - p[0].y), dx2 = (float)(p[3].x - p[0].x), dy2 = (float)(p[3].y - p[0].y);
+                float cosv = (dx1 * dx2 + dy1 * dy2) / std::max(1.f, s0 * s3);
+                if (lo < 12 || hi > lo * 1.2f || std::abs(cosv) > 0.15f) continue;
+            }
             int m = std::max(4, side / 25);
             box = inflate(box, m, m);
         }

@@ -74,7 +74,8 @@ if [ $want_android -eq 1 ]; then
   NDK="$SDK/ndk/$NDK_VER"
   if [ ! -f "$NDK/build/cmake/android.toolchain.cmake" ] && [ -n "$SDK" ]; then
     SDKMANAGER=$(command -v sdkmanager || ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
-    [ -n "$SDKMANAGER" ] && { yes | "$SDKMANAGER" --install "ndk;$NDK_VER" >/dev/null; }
+    # (yes dies of SIGPIPE when sdkmanager is done: not a failure)
+    if [ -n "$SDKMANAGER" ]; then { yes 2>/dev/null || true; } | "$SDKMANAGER" --install "ndk;$NDK_VER" | tail -5; fi
   fi
   [ -f "$NDK/build/cmake/android.toolchain.cmake" ] || { echo "::error title=NDK::no Android NDK found" >&2; exit 1; }
   NDK_REV=$(grep -m1 Pkg.Revision "$NDK/source.properties" | cut -d= -f2 | tr -d ' ')

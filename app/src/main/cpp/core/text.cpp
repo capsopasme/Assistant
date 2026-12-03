@@ -72,4 +72,15 @@ std::u32string normalizeForMatch(const std::u32string& in) {
     return c;
 }
 
+float advanceEm(char32_t c) {
+    if (isSpace(c)) return 0.3f;
+    if (isCjkLike(c)) return 1.f;
+    static const std::u32string narrow = U"iljI1!|.,:;'`frt()[]{}";
+    static const std::u32string wide = U"mwMW@%";
+    if (narrow.find(c) != std::u32string::npos) return 0.32f;
+    if (wide.find(c) != std::u32string::npos) return 0.85f;
+    if (c >= U'A' && c <= U'Z') return 0.66f;
+    return 0.56f;
+}
+
 }  // namespace oc

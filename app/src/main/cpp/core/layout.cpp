@@ -189,8 +189,7 @@ float emOf(const OcrLine& l) {
 
 /** estimated width of char i */
 float charWidth(const OcrLine& l, int i) {
-    char32_t c = l.rec.text[i];
-    return isSpace(c) ? 0.3f * emOf(l) : isCjkLike(c) ? emOf(l) : 0.56f * emOf(l);
+    return advanceEm(l.rec.text[i]) * emOf(l);
 }
 
 /** x where the ink of a line ends */
@@ -315,7 +314,13 @@ std::vector<Paragraph> buildParagraphs(const std::vector<OcrLine>& lines, const 
             const bool cutBottom = im && rb.b >= im->h - 2 && rb.h() < last.h();
             int hMin = std::max(1, cutBottom ? last.h() : std::min(last.h(), rb.h()));
             int hMax = std::max(last.h(), rb.h());
-            if (!cutBottom && hMax > hMin * 1.4f) continue;
+            // the detector draws a short fragment's box taller than a long line's ("7就行。" under a
+            // full row), so a short row may be somewhat taller and still be the same text
+            const Box& taller = last.h() >= rb.h() ? last : rb;
+            float maxRatio = taller.w() < 5 * taller.h() ? 1.6f : 1.4f;
+            // ... all the more under a full-width row whose top a toolbar covers (shorter above)
+            if (&taller == &rb && last.w() > 8 * last.h() && taller.w() < 5 * taller.h()) maxRatio = 1.9f;
+            if (!cutBottom && hMax > hMin * maxRatio) continue;
             int gap = rb.t - last.b;
             if (gap < -hMin * 0.3f || gap > hMin * 0.9f) continue;
             bool leftAligned = std::abs(rb.l - open[k].box.l) <= hMin * 1.2f;
