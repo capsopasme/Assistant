@@ -58,7 +58,7 @@ object PrivacyWatch {
                     PrivacyParse.sensorToggle(RootShell.run("dumpsys sensor_privacy", 6_000).out, "MICROPHONE")
                 }
                 if (toggle == false) {
-                    PrivacyGuard.setNote(ctx, Shield.MIC, "系统已解除（点一下重新断开）")
+                    PrivacyGuard.setNote(ctx, Shield.MIC, PrivacyGuard.MIC_LIFTED)
                     PrivacyLog.add(ctx, "麦克风：隐私开关被系统解除（紧急呼叫或系统设置），不强行改回")
                     toast(ctx, "麦克风断流已被系统解除（例如紧急呼叫）。需要时在控制中心重新点一下")
                 } else {

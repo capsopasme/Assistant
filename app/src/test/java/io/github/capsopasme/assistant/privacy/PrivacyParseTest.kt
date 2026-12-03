@@ -15,6 +15,12 @@ class PrivacyParseTest {
         assertEquals(listOf(0), PrivacyParse.users(""))
     }
 
+    @Test fun locationUsers() {
+        assertEquals(listOf(0), PrivacyParse.locationUsers("0 true\n999 false\n"))
+        assertEquals(listOf(0, 999), PrivacyParse.locationUsers("0 true\n999 true"))
+        assertEquals(emptyList<Int>(), PrivacyParse.locationUsers("0 \n999 Exception"))
+    }
+
     @Test fun cameraHalsOfTheXiaomi13() {
         val getprop = """
             [init.svc.cameraserver]: [running]

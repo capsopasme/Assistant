@@ -120,6 +120,13 @@ object PrivacyParse {
             .map { it.groupValues[1].substringBefore('@').substringBefore('/').substringAfterLast('.') }
             .distinct().toList()
 
+    /** Users with location on, from lines "USER true|false" (`cmd location is-location-enabled`). */
+    fun locationUsers(out: String): List<Int> =
+        out.lines().mapNotNull { line ->
+            val p = line.trim().split(Regex("\\s+"))
+            if (p.size >= 2 && p[1].equals("true", ignoreCase = true)) p[0].toIntOrNull() else null
+        }.distinct()
+
     /** `name=value` lines (our own `echo "k=$(settings get …)"`) → map; "null" stays "null" */
     fun keyValues(out: String): Map<String, String> =
         out.lines().mapNotNull { l ->

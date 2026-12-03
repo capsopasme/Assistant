@@ -9,7 +9,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,10 +55,12 @@ object ForeignPlayback {
             var any = false
             try {
                 if (RootShell.lastAvailable != false) mutex.withLock {
-                    val out = tool(app, "pause", Process.myUid().toString())
-                    val tokens = out.filter { it.first == "resume" }.map { it.second }
-                    if (isActive) paused.addAll(tokens)
-                    else undoMutes(app, tokens) // forgotten meanwhile: owe no resume, but never leave a player muted
+                    // once MediaTool runs it can't be stopped: its result must always be taken in,
+                    // even if this job is cancelled meanwhile (a cancelled withContext would throw it
+                    // away, and a player it muted would stay silent for good). What it owes is
+                    // recorded either way; takeOver / onFocusReleased join this job and settle it.
+                    val out = withContext(kotlinx.coroutines.NonCancellable) { tool(app, "pause", Process.myUid().toString()) }
+                    paused.addAll(out.filter { it.first == "resume" }.map { it.second })
                     any = out.any { it.first == "paused" }
                     val summary = out.filter { it.first != "resume" }.joinToString("；") { "${it.first}=${it.second}" }
                     Log.i(TAG, "pause: $summary")
@@ -110,7 +111,7 @@ object ForeignPlayback {
 
     private suspend fun undoMutes(app: Context, tokens: List<String>) {
         val mutes = tokens.filter { it.startsWith("m:") }
-        if (mutes.isNotEmpty()) tool(app, "resume", *mutes.toTypedArray())
+        if (mutes.isNotEmpty()) withContext(kotlinx.coroutines.NonCancellable) { tool(app, "resume", *mutes.toTypedArray()) }
     }
 
     private suspend fun tool(ctx: Context, vararg args: String): List<Pair<String, String>> {

@@ -243,13 +243,14 @@ object OcrEngine {
      */
     suspend fun recognize(
         context: Context, shot: Bitmap, boxes: List<Box>,
+        chunk: Int = REC_CHUNK,
         onChunk: suspend (start: Int, texts: List<String>) -> Unit,
     ) {
         val t0 = SystemClock.elapsedRealtime()
         var start = 0
         var first = true
         while (start < boxes.size) {
-            val end = min(boxes.size, start + REC_CHUNK)
+            val end = min(boxes.size, start + chunk.coerceAtLeast(1))
             val texts = mutex.withLock {
                 releaseJob?.cancel()
                 val ctx = context.applicationContext
@@ -283,7 +284,9 @@ object OcrEngine {
         val blocks = Layout.blocks(found)
         val order = blocks.flatMap { it.parts }
         val texts = MutableList<String?>(found.size) { null }
-        recognize(context, shot, order.map { found[it] }) { start, res ->
+        // nothing is shown along the way: one call (lines of equal width batch together across
+        // the whole screen, fewer re-plans of the network, one IPC)
+        recognize(context, shot, order.map { found[it] }, chunk = order.size) { start, res ->
             res.forEachIndexed { k, s -> texts[order[start + k]] = s }
         }
         return blocks.map { Layout.text(it, texts) }.filter { it.isNotBlank() }.joinToString("\n").ifBlank { null }

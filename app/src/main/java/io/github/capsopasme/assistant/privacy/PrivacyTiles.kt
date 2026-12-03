@@ -36,7 +36,7 @@ abstract class ShieldTileService(private val shield: Shield, private val iconRes
 
     override fun onClick() {
         super.onClick()
-        val block = !PrivacyGuard.wanted(this, shield)
+        val block = PrivacyGuard.tapBlocks(this, shield)
         if (!block && isLocked) {
             unlockAndRun { act(false) }
             return

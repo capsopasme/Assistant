@@ -96,6 +96,9 @@ private:
     std::unique_ptr<MNN::CV::ImageProcess> detProc_, recProc_;
     std::vector<float> recTmp_;
     std::unique_ptr<MNN::Tensor> recHost_;
+    // host copies of the outputs (detection map ~10 MB, recognition up to ~12 MB per batch): kept
+    // while the input size stays, instead of allocated and freed on every run
+    std::unique_ptr<MNN::Tensor> detOut_, recOut_;
 };
 
 /** UTF-8 dictionary text (one entry per line) -> code points */

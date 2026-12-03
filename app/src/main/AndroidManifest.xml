@@ -168,12 +168,7 @@
                 <data android:scheme="content" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="file" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
+            <!-- no file:// : without storage permission it could only ever read this app's own files -->
         </activity>
 
         <!-- asks for runtime permissions on behalf of the assistant window -->

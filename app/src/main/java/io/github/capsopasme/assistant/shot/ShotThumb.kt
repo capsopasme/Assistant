@@ -45,7 +45,11 @@ object ShotThumb {
         val dp = dm.density
         val w = (minOf(dm.widthPixels, dm.heightPixels) * 0.26f).toInt()
         val h = (w.toLong() * s.bmp.height / s.bmp.width).toInt()
-        val small = runCatching { Bitmap.createScaledBitmap(s.bmp, w, h, true) }.getOrNull() ?: return
+        val small = runCatching { Bitmap.createScaledBitmap(s.bmp, w, h, true) }.getOrNull() ?: run {
+            MaskedShot.toast(ctx, if (s.items.isEmpty()) "已截图" else "已截图，打码 ${s.items.size} 处")
+            MaskedShot.release(s)
+            return
+        }
         thumb = small
 
         val card = LinearLayout(ctx).apply {
@@ -138,13 +142,16 @@ object ShotThumb {
         main.removeCallbacks(autoHide)
         val v = view ?: return
         val s = shot
+        // this thumbnail's own bitmap: by the end of the exit animation a new screenshot may already
+        // show its thumbnail in [thumb], which must not be recycled under it
+        val bmp = thumb
         view = null
         shot = null
+        thumb = null
         val wm = v.context.getSystemService(WindowManager::class.java)
         val done = Runnable {
             runCatching { wm?.removeViewImmediate(v) }
-            thumb?.recycle()
-            thumb = null
+            bmp?.recycle()
         }
         if (animate && v.isAttachedToWindow) {
             v.animate().translationX(-v.width * 1.2f).alpha(0f).setDuration(180)

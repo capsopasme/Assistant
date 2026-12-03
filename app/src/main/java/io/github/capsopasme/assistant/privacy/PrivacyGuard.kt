@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -72,6 +73,17 @@ object PrivacyGuard {
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun wanted(ctx: Context, s: Shield): Boolean = sp(ctx).getBoolean(s.key, false)
     fun anyWanted(ctx: Context) = Shield.entries.any { wanted(ctx, it) }
+
+    /** the tile's note when the system lifted the microphone toggle while the shield is on */
+    const val MIC_LIFTED = "系统已解除（点一下重新断开）"
+
+    /**
+     * What a tap on the tile does: true = cut off. Normally the opposite of [wanted]; but a
+     * microphone shield the system lifted (emergency call, settings) is still "wanted" while it no
+     * longer works, and its tile says "tap to cut off again": then a tap cuts off again.
+     */
+    fun tapBlocks(ctx: Context, s: Shield): Boolean =
+        !wanted(ctx, s) || (s == Shield.MIC && note(ctx, s) == MIC_LIFTED)
     private fun setWanted(ctx: Context, s: Shield, on: Boolean) = sp(ctx).edit().putBoolean(s.key, on).apply()
     private fun note(ctx: Context, s: Shield): String? = sp(ctx).getString(s.key + "_note", null)
     internal fun setNote(ctx: Context, s: Shield, note: String?) {
@@ -130,7 +142,7 @@ object PrivacyGuard {
         } finally {
             if (generation[s] == mine) busy.remove(s)
             withContext(NonCancellable) {
-                runCatching { syncBootScript(app) }
+                runCatching { mutex.withLock { syncBootScript(app) } }
                 withContext(Dispatchers.Main) { PrivacyWatch.sync(app) }
             }
             bump()
@@ -254,7 +266,13 @@ object PrivacyGuard {
             idled = PrivacyParse.cameraClients(RootShell.run("dumpsys media.camera", 8_000).out).filter { it != ctx.packageName }
             if (idled.isNotEmpty()) {
                 saveUids(ctx, idled) // reset even if this process dies before it gets to do it
-                RootShell.run(idled.joinToString("; ") { "cmd media.camera set-uid-state $it idle" }, 6_000)
+                // per user: the same package in the second space (999) is another uid
+                val us = users()
+                RootShell.run(
+                    idled.flatMap { p -> us.map { u -> "cmd media.camera set-uid-state $p idle --user $u >/dev/null 2>&1" } }
+                        .joinToString("; ") + "; true",
+                    6_000,
+                )
             }
             val closed = CameraUse.waitAllClosed(ctx, 2_500)
             PrivacyLog.add(ctx, "摄像头：有应用正在用相机（${idled.joinToString().ifEmpty { "未知" }}），${if (closed) "已让它正常关闭" else "2.5 秒内没有关闭"}")
@@ -375,7 +393,11 @@ object PrivacyGuard {
 
     private suspend fun resetUid(ctx: Context, pkgs: List<String>) {
         if (pkgs.isEmpty()) return
-        RootShell.run(pkgs.joinToString("; ") { "cmd media.camera reset-uid-state $it" }, 6_000)
+        val us = users()
+        RootShell.run(
+            pkgs.flatMap { p -> us.map { u -> "cmd media.camera reset-uid-state $p --user $u >/dev/null 2>&1" } }.joinToString("; ") + "; true",
+            6_000,
+        )
         val left = sp(ctx).getString(KEY_IDLED, null).orEmpty().split(',').filter { it.isNotBlank() && it !in pkgs }
         sp(ctx).edit().putString(KEY_IDLED, left.joinToString(",")).commit()
     }
@@ -460,13 +482,17 @@ object PrivacyGuard {
         if (block) {
             if (sp.getString("loc_snapshot", null) == null) {
                 val kv = PrivacyParse.keyValues(RootShell.run(GLOBALS.joinToString("; ") { "echo \"$it=$(settings get global $it)\"" }, 6_000).out)
-                val snap = JSONObject().put("location", locationOn(ctx))
+                // per user: restoring must not switch location on for a user (a second space) that had it off
+                val onUsers = PrivacyParse.locationUsers(
+                    RootShell.run(users.joinToString("; ") { "echo \"$it $(cmd location is-location-enabled --user $it 2>/dev/null)\"" }, 6_000).out,
+                )
+                val snap = JSONObject().put("location", locationOn(ctx)).put("locUsers", JSONArray(onUsers))
                 for (k in GLOBALS) snap.put(k, kv[k] ?: "null")
-                sp.edit().putString("loc_snapshot", snap.toString()).apply()
+                sp.edit().putString("loc_snapshot", snap.toString()).commit()
                 PrivacyLog.add(ctx, "定位：深禁前 $snap")
             }
             setWanted(ctx, Shield.LOCATION, true)
-            flag("location", "1")
+            writeLocationFlag(ctx)
             val cmd = users.joinToString("; ") { "cmd location set-location-enabled --user $it false" } + "; " +
                 GLOBALS.joinToString("; ") { "settings put global $it 0" }
             RootShell.run(cmd, 10_000)
@@ -489,12 +515,40 @@ object PrivacyGuard {
             restore += if (was == "null" || was.isEmpty()) "settings delete global $k" else "settings put global $k ${RootShell.q(was)}"
         }
         val turnOn = !keepLocationOn && snap?.optBoolean("location", false) == true && !locationOn(ctx)
-        if (turnOn) restore += users.map { "cmd location set-location-enabled --user $it true" }
+        if (turnOn) restore += locationUsersToRestore(snap, users).map { "cmd location set-location-enabled --user $it true" }
         if (restore.isNotEmpty()) RootShell.run(restore.joinToString("; "), 10_000)
         sp.edit().remove("loc_snapshot").apply()
         setNote(ctx, Shield.LOCATION, null)
         PrivacyLog.add(ctx, "定位：恢复 ${restore.size} 项（${restore.joinToString(" | ")}）")
         return Result(true, if (turnOn) "定位已恢复（已重新打开定位）" else "定位深禁已解除（后台扫描等已恢复到深禁前的样子）")
+    }
+
+    /** the users whose location was on before deep-off (snapshots of older versions: all users) */
+    private fun locationUsersToRestore(snap: JSONObject?, users: List<Int>): List<Int> {
+        val saved = snap?.optJSONArray("locUsers") ?: return users
+        val on = (0 until saved.length()).map { saved.optInt(it, -1) }.filter { it >= 0 }.toSet()
+        // (location was on for this user, or nothing would be restored: at least this user)
+        return users.filter { it in on }.ifEmpty { users.take(1) }
+    }
+
+    /**
+     * The location flag for the boot script holds what to put back if the app is uninstalled while
+     * deep-off is on (nothing would be left to do it): the users to switch location on for again
+     * and the scan settings as they were.
+     */
+    private suspend fun writeLocationFlag(ctx: Context) {
+        val snap = sp(ctx).getString("loc_snapshot", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val lines = ArrayList<String>()
+        if (snap != null && snap.optBoolean("location", false)) {
+            val saved = snap.optJSONArray("locUsers")
+            val us = if (saved != null) (0 until saved.length()).map { saved.optInt(it, -1) }.filter { it >= 0 } else listOf(0)
+            lines += "users=" + us.joinToString(" ")
+        }
+        for (k in GLOBALS) {
+            val v = snap?.optString(k, "null") ?: continue
+            if (v != "0") lines += "$k=$v"
+        }
+        flag("location", lines.joinToString("\n").ifEmpty { "-" })
     }
 
     private val locFixes = ArrayDeque<Long>()
@@ -550,11 +604,11 @@ object PrivacyGuard {
     suspend fun reconcile(ctx: Context, reason: String) {
         val app = ctx.applicationContext
         if (!anyWanted(app)) {
-            runCatching { syncBootScript(app) }
+            runCatching { mutex.withLock { syncBootScript(app) } }
             return
         }
         if (!RootShell.available()) return
-        runCatching { syncBootScript(app) }
+        runCatching { mutex.withLock { syncBootScript(app) } }
         runCatching { mutex.withLock { resetSavedUids(app) } }
         if (wanted(app, Shield.CAMERA)) {
             val hals = savedHals(app)
@@ -568,11 +622,14 @@ object PrivacyGuard {
         if (wanted(app, Shield.MIC)) {
             val toggle = PrivacyParse.sensorToggle(sensorDump(), "MICROPHONE")
             if (toggle == false) {
-                setNote(app, Shield.MIC, "系统已解除（点一下重新断开）")
+                setNote(app, Shield.MIC, MIC_LIFTED)
                 PrivacyLog.add(app, "麦克风：$reason 后发现隐私开关已关闭（被系统或设置改动）")
             }
         }
-        if (wanted(app, Shield.LOCATION)) onLocationChanged(app)
+        if (wanted(app, Shield.LOCATION)) {
+            runCatching { mutex.withLock { if (wanted(app, Shield.LOCATION)) writeLocationFlag(app) } }
+            onLocationChanged(app)
+        }
         bump()
     }
 
@@ -585,7 +642,11 @@ object PrivacyGuard {
         else RootShell.run("mkdir -p $FLAG_DIR && printf '%s\\n' ${RootShell.q(content)} > $path", 5_000)
     }
 
-    /** installs the boot script while any shield is on, removes it (and the flags) when none is */
+    /**
+     * Installs the boot script while any shield is on, removes it (and the flags) when none is.
+     * Called holding [mutex]: otherwise one shield's removal could delete the flag another one
+     * has just written.
+     */
     private suspend fun syncBootScript(ctx: Context) {
         if (anyWanted(ctx)) {
             val script = bootScript(ctx.packageName)
@@ -620,6 +681,24 @@ if [ ! -e "${'$'}1" ]; then
         [ -f "${'$'}D/camera" ] && cmd sensor_privacy disable "${'$'}u" camera
         [ -f "${'$'}D/mic" ] && cmd sensor_privacy disable "${'$'}u" microphone
     done
+    # 定位深禁：按深禁前的样子还原（只还原仍是深禁时关掉状态的项）
+    if [ -f "${'$'}D/location" ]; then
+        while IFS='=' read -r k v; do
+            case "${'$'}k" in
+                users)
+                    for u in ${'$'}v; do
+                        case "${'$'}u" in ''|*[!0-9]*) ;; *) cmd location set-location-enabled --user "${'$'}u" true ;; esac
+                    done ;;
+                wifi_scan_always_enabled|ble_scan_always_enabled|assisted_gps_enabled)
+                    [ "${'$'}(settings get global "${'$'}k")" = 0 ] || continue
+                    case "${'$'}v" in
+                        ''|null) settings delete global "${'$'}k" ;;
+                        *[!0-9]*) ;;
+                        *) settings put global "${'$'}k" "${'$'}v" ;;
+                    esac ;;
+            esac
+        done < "${'$'}D/location"
+    fi
     rm -rf /data/adb/assistant/privacy
     rm -f "${'$'}0"
     exit 0

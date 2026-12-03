@@ -128,7 +128,20 @@ class ShareActivity : Activity() {
         }
         // the grant travels in ClipData; some apps put the files only there
         i.clipData?.let { c -> for (k in 0 until c.itemCount) c.getItemAt(k).uri?.let { out += it } }
-        return out.filter { it.scheme == ContentResolver.SCHEME_CONTENT || it.scheme == ContentResolver.SCHEME_FILE }.take(MAX_FILES)
+        return out.filter { acceptable(it) }.take(MAX_FILES)
+    }
+
+    /**
+     * Only content:// that the sharing app could hand over itself. Not file:// (without a storage
+     * permission the only files it could reach are this app's own: memory, logs, settings), and
+     * not this app's own providers or the system's personal data the assistant may read with its
+     * own permissions (contacts): another app must not get those into a conversation through us.
+     */
+    private fun acceptable(uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        val auth = uri.authority?.lowercase() ?: return false
+        if (auth == packageName || auth.startsWith("$packageName.")) return false
+        return auth !in PERSONAL_PROVIDERS
     }
 
     @Suppress("DEPRECATION")
@@ -204,5 +217,9 @@ class ShareActivity : Activity() {
         private const val MAX_FILES = 10
         /** bigger files are named but not read */
         private const val MAX_BYTES = 60L * 1024 * 1024
+        private val PERSONAL_PROVIDERS = setOf(
+            "com.android.contacts", "contacts", "call_log", "sms", "mms", "mms-sms",
+            "com.android.calendar", "settings", "telephony", "icc",
+        )
     }
 }
