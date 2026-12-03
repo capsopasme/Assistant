@@ -87,6 +87,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("test_model") { testModel() }
         click("diagnostics") { showDiagnostics() }
         click("ocr_selftest") { runOcrSelfTest() }
+        click("ocr_bench") { runOcrBench() }
         click("shot_report_share") { shareShotReport() }
         click("memory") { showMemory() }
         click("privacy_status") { refreshPrivacy() }
@@ -135,6 +136,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         super.onResume()
         findPreference<Preference>("ocr_selftest")?.summary =
             io.github.capsopasme.assistant.ocr.OcrSelfTest.describe(Prefs.get(requireContext()).ocrSelfTest, null)
+        refreshOcrBenchSummary()
         KeepAliveService.sync(requireContext())
         refreshStatus()
         refreshPrivacy()
@@ -426,6 +428,48 @@ class SettingsFragment : PreferenceFragmentCompat() {
             val r = runCatching { io.github.capsopasme.assistant.ocr.OcrEngine.selfTest(ctx) }
             io.github.capsopasme.assistant.ocr.OcrEngine.scheduleRelease(ctx)
             pref.summary = io.github.capsopasme.assistant.ocr.OcrSelfTest.describe(r.getOrNull()?.toString(), r.exceptionOrNull())
+        }
+    }
+
+    private fun refreshOcrBenchSummary() {
+        val cfg = io.github.capsopasme.assistant.ocr.OcrEngine.currentCfg(requireContext())
+        findPreference<Preference>("ocr_bench")?.summary = "现在：${cfg.describe()}。点一下在渲染的整屏文字上比较几种线程和核心的速度（约半分钟），可一键采用最快的"
+    }
+
+    private fun runOcrBench() {
+        val pref = findPreference<Preference>("ocr_bench") ?: return
+        if (!pref.isEnabled) return
+        val ctx = requireContext().applicationContext
+        pref.isEnabled = false
+        pref.summary = "正在测速（约半分钟，期间别做别的）…"
+        viewLifecycleOwner.lifecycleScope.launch {
+            val r = runCatching { io.github.capsopasme.assistant.ocr.OcrEngine.benchmark(ctx) }
+            io.github.capsopasme.assistant.ocr.OcrEngine.scheduleRelease(ctx)
+            pref.isEnabled = true
+            val ui = context ?: return@launch
+            refreshOcrBenchSummary()
+            val j = r.getOrElse { message("文字识别测速", "测速失败：${it.message ?: it.javaClass.simpleName}"); return@launch }
+            val p = Prefs.get(ctx)
+            p.ocrBench = j.toString()
+            val current = io.github.capsopasme.assistant.ocr.OcrEngine.currentCfg(ctx)
+            val best = io.github.capsopasme.assistant.ocr.OcrBench.best(j, current.fp16)
+            val text = io.github.capsopasme.assistant.ocr.OcrBench.report(j, current)
+            val d = MaterialAlertDialogBuilder(ui).setTitle("文字识别测速").setMessage(text)
+                .setNeutralButton("复制") { _, _ ->
+                    val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("文字识别测速", text))
+                }
+                .setNegativeButton("关闭", null)
+            if (best != null && best != current) {
+                d.setPositiveButton("采用最快") { _, _ ->
+                    p.ocrDetThreads = best.detThreads
+                    p.ocrDetBig = best.detBig
+                    p.ocrRecThreads = best.recThreads
+                    p.ocrRecBig = best.recBig
+                    refreshOcrBenchSummary()
+                }
+            }
+            d.show()
         }
     }
 

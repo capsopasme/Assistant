@@ -325,17 +325,11 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
     // 2. text: detect, then read the lines grouped by input width (fewer session re-plans)
     const double t1 = nowMs();
     auto boxes = eng.detect(wv, cfg.det, cancel);
-    std::vector<int> order(boxes.size());
-    for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-        return OcrEngine::recWidthFor(boxes[a].quad) < OcrEngine::recWidthFor(boxes[b].quad);
-    });
-    std::vector<OcrLine> all(boxes.size());
-    for (int i : order) {
-        if (cancelled(cancel)) throw Cancelled();
-        all[i] = eng.recognize(wv, boxes[i].quad, cancel);
-        all[i].detScore = boxes[i].score;
-    }
+    std::vector<Quad> quads;
+    quads.reserve(boxes.size());
+    for (auto& b : boxes) quads.push_back(b.quad);
+    std::vector<OcrLine> all = eng.recognizeLines(wv, quads, cancel);
+    for (size_t i = 0; i < all.size(); i++) all[i].detScore = boxes[i].score;
     for (auto& l : all) {
         if (l.rec.text.empty()) continue;
         // lenient: a missed phone number is worse than a stray block; noise without digits goes
@@ -576,6 +570,19 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
             const Image vv = v.view();
             int added = 0;
             std::vector<TextMask> extra;
+            // the lines to re-read, read together (batched)
+            std::vector<int> need;
+            std::vector<Quad> needQ;
+            for (size_t li = 0; li < lines.size(); li++) {
+                if (!recheck[li]) continue;
+                bool any = false;
+                for (auto& m : masks) if (overlapsLine(m.box, lines[li])) { any = true; break; }
+                if (any) { need.push_back((int)li); needQ.push_back(lines[li].quad); }
+            }
+            if (cancelled(cancel)) throw Cancelled();
+            std::vector<RecText> reread = eng.recognizeQuads(vv, needQ, cancel);
+            std::vector<int> rereadOf(lines.size(), -1);
+            for (size_t k = 0; k < need.size(); k++) rereadOf[need[k]] = (int)k;
             for (size_t li = 0; li < lines.size(); li++) {
                 const OcrLine& L = lines[li];
                 std::vector<std::pair<float, float>> masked;
@@ -585,7 +592,8 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                 if (masked.empty() || !recheck[li]) continue;
                 if (cancelled(cancel)) throw Cancelled();
                 plan.stats.verifyLines++;
-                RecText r2 = eng.recognizeQuad(vv, L.quad, cancel);
+                if (rereadOf[li] < 0) continue;  // (cannot happen: same test as above)
+                const RecText& r2 = reread[rereadOf[li]];
                 auto inMask = [&](float u) {
                     for (auto& iv : masked) if (u >= iv.first && u <= iv.second) return true;
                     return false;

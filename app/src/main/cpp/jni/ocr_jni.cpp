@@ -63,16 +63,19 @@ jstring jstr(JNIEnv* env, const std::string& s) {
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_io_github_capsopasme_assistant_ocr_OcrNative_create(
-    JNIEnv* env, jobject, jobject det, jobject rec, jstring dict, jint threads, jboolean fp16, jboolean bigCores) {
+    JNIEnv* env, jobject, jobject det, jobject rec, jstring dict, jint detThreads, jboolean detBig, jint recThreads,
+    jboolean recBig, jboolean fp16) {
     gLastError.clear();
     void* d = env->GetDirectBufferAddress(det);
     void* r = env->GetDirectBufferAddress(rec);
     if (!d || !r) { gLastError = "模型缓冲无效"; return 0; }
     auto h = std::make_unique<Handle>();
     EngineConfig cfg;
-    cfg.threads = threads;
+    cfg.detThreads = detThreads;
+    cfg.detBig = detBig;
+    cfg.recThreads = recThreads;
+    cfg.recBig = recBig;
     cfg.fp16 = fp16;
-    cfg.bigCores = bigCores;
     std::string err;
     if (!h->eng.load(d, (size_t)env->GetDirectBufferCapacity(det), r, (size_t)env->GetDirectBufferCapacity(rec),
                      parseDict(str(env, dict)), cfg, &err)) {
@@ -140,17 +143,12 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_capsopasme_assistant_ocr_OcrNative
     H(h)->cancel = false;
     try {
         std::vector<std::string> texts(n);
-        // grouped by network input width: fewer session re-plans
-        std::vector<int> order(n);
-        for (int i = 0; i < n; i++) order[i] = i;
         std::vector<Quad> qs(n);
         for (int i = 0; i < n; i++)
             for (int k = 0; k < 4; k++) qs[i].p[k] = Pt{q[i * 8 + k * 2], q[i * 8 + k * 2 + 1]};
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return OcrEngine::recWidthFor(qs[a]) < OcrEngine::recWidthFor(qs[b]); });
-        for (int i : order) {
-            OcrLine l = H(h)->eng.recognize(im, qs[i], &H(h)->cancel);
-            if (l.rec.conf >= minConf) texts[i] = toUtf8(l.rec.text);
-        }
+        // grouped by input width and batched inside
+        auto lines = H(h)->eng.recognizeLines(im, qs, &H(h)->cancel);
+        for (int i = 0; i < n; i++) if (lines[i].rec.conf >= minConf) texts[i] = toUtf8(lines[i].rec.text);
         jobjectArray arr = env->NewObjectArray(n, env->FindClass("java/lang/String"), nullptr);
         for (int i = 0; i < n; i++) {
             jstring s = jstr(env, texts[i]);
@@ -197,7 +195,11 @@ JNIEXPORT jstring JNICALL Java_io_github_capsopasme_assistant_ocr_OcrNative_stat
     j.beginObject();
     j.key("loadMs").num(s.loadMs).key("detMs").num(s.detMs).key("recMs").num(s.recMs);
     j.key("detW").num(s.detW).key("detH").num(s.detH).key("recLines").num(s.recLines).key("resizes").num(s.resizes);
-    j.key("threads").num(H(h)->eng.config().threads).key("fp16").boolean(H(h)->eng.config().fp16);
+    if (s.recLines > 0) j.key("recMsPerLine").num(s.recMs / s.recLines);
+    const EngineConfig& c = H(h)->eng.config();
+    j.key("detThreads").num(c.detThreads).key("detBig").boolean(c.detBig);
+    j.key("recThreads").num(c.recThreads).key("recBig").boolean(c.recBig);
+    j.key("recBatch").num(c.recBatch).key("fp16").boolean(c.fp16);
     j.endObject();
     return jstr(env, j.str());
 }

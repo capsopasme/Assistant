@@ -44,8 +44,8 @@ class OcrService : Service() {
     private val exit = Runnable { if (!bound) Process.killProcess(Process.myPid()) }
 
     private val binder = object : IOcrService.Stub() {
-        override fun load(threads: Int, fp16: Boolean, bigCores: Boolean): String? =
-            handleLock.write { loadLocked(threads, fp16, bigCores) }
+        override fun load(detThreads: Int, detBig: Boolean, recThreads: Int, recBig: Boolean, fp16: Boolean): String? =
+            handleLock.write { loadLocked(OcrCfg(detThreads, detBig, recThreads, recBig, fp16)) }
 
         override fun detect(image: Bundle, maxSide: Int): FloatArray? = call(image) { buf, w, h, stride ->
             OcrNative.detect(handle, buf, w, h, stride, maxSide)
@@ -70,9 +70,14 @@ class OcrService : Service() {
 
         override fun stats(): String = handleLock.read { handle.takeIf { it != 0L }?.let { OcrNative.stats(it) } ?: "{}" }
 
-        override fun selfTest(threads: Int): String {
+        override fun selfTest(detThreads: Int, detBig: Boolean, recThreads: Int, recBig: Boolean): String {
             cancel()
-            return handleLock.write { selfTestLocked(threads) }
+            return handleLock.write { selfTestLocked(OcrCfg(detThreads, detBig, recThreads, recBig, false)) }
+        }
+
+        override fun benchmark(): String {
+            cancel()
+            return handleLock.write { benchmarkLocked() }
         }
     }
 
@@ -110,18 +115,18 @@ class OcrService : Service() {
 
     private val dict: String by lazy { assets.open("ocr/keys.txt").bufferedReader().use { it.readText() } }
 
-    private fun create(threads: Int, fp16: Boolean, bigCores: Boolean): Pair<Long, String?> {
-        val h = OcrNative.create(mapAsset("det.mnn"), mapAsset("rec.mnn"), dict, threads, fp16, bigCores)
+    private fun create(c: OcrCfg): Pair<Long, String?> {
+        val h = OcrNative.create(mapAsset("det.mnn"), mapAsset("rec.mnn"), dict, c.detThreads, c.detBig, c.recThreads, c.recBig, c.fp16)
         return h to (if (h == 0L) OcrNative.lastError() ?: "模型加载失败" else null)
     }
 
-    private fun loadLocked(threads: Int, fp16: Boolean, bigCores: Boolean): String? {
+    private fun loadLocked(c: OcrCfg): String? {
         if (!modelsPresent()) return MISSING
-        val key = "$threads/$fp16/$bigCores"
+        val key = c.key
         if (handle != 0L && key == loadedKey) return null
         releaseLocked()
         val t0 = SystemClock.elapsedRealtime()
-        val (h, err) = runCatching { create(threads, fp16, bigCores) }.getOrElse { 0L to (it.message ?: it.javaClass.simpleName) }
+        val (h, err) = runCatching { create(c) }.getOrElse { 0L to (it.message ?: it.javaClass.simpleName) }
         if (h == 0L) return err
         handle = h
         loadedKey = key
@@ -139,67 +144,180 @@ class OcrService : Service() {
         }
     }
 
-    /**
-     * Text drawn with the system font (what the screens show), read with fp32 and with fp16
-     * arithmetic: fp16 is only used when both read exactly the same.
-     */
-    private fun selfTestLocked(threads: Int): String {
-        if (!modelsPresent()) return JSONObject().put("ok", false).put("error", MISSING).toString()
-        releaseLocked()
-        val bmp = testImage()
-        val stride = bmp.rowBytes
-        val buf = ByteBuffer.allocateDirect(stride * bmp.height)
-        bmp.copyPixelsToBuffer(buf)
+    /** a rendered page as the native core takes it */
+    private class Page(val buf: ByteBuffer, val w: Int, val h: Int, val stride: Int)
+
+    private fun page(bmp: Bitmap): Page {
+        val p = Page(ByteBuffer.allocateDirect(bmp.rowBytes * bmp.height), bmp.width, bmp.height, bmp.rowBytes)
+        bmp.copyPixelsToBuffer(p.buf)
         bmp.recycle()
-        fun read(fp16: Boolean): Pair<List<String>, Long>? {
-            val (h, _) = runCatching { create(threads, fp16, false) }.getOrElse { return null }
-            if (h == 0L) return null
-            try {
-                val t0 = SystemClock.elapsedRealtime()
-                val boxes = OcrNative.detect(h, buf, TEST_W, TEST_H, stride, 0) ?: return null
-                val n = boxes.size / 12
-                val quads = FloatArray(n * 8) { i -> boxes[(i / 8) * 12 + 4 + i % 8] }
-                val texts = OcrNative.recognize(h, buf, TEST_W, TEST_H, stride, quads, 0f) ?: return null
-                val ms = SystemClock.elapsedRealtime() - t0
-                // in position order, with the box rounded to 8 px so tiny shifts don't count
-                val keyed = (0 until n).map { i ->
-                    "${(boxes[i * 12 + 1] / 8).toInt()}:${(boxes[i * 12] / 8).toInt()}:${texts[i]}"
-                }.sorted()
-                return keyed to ms
-            } finally {
-                OcrNative.destroy(h)
-            }
-        }
-        val a = read(false) ?: return JSONObject().put("ok", false).put("error", "fp32 运行失败").toString()
-        val b = read(true) ?: return JSONObject().put("ok", false).put("error", "fp16 运行失败").toString()
-        val same = a.first.zip(b.first).count { (x, y) -> x.substringAfter(':').substringAfter(':') == y.substringAfter(':').substringAfter(':') }
-        val ok = a.first.size == b.first.size && same == a.first.size && a.first.isNotEmpty()
-        return JSONObject().put("ok", ok).put("same", same).put("total", maxOf(a.first.size, b.first.size))
-            .put("fp32Ms", a.second).put("fp16Ms", b.second).toString()
+        return p
     }
 
-    private fun testImage(): Bitmap {
-        val bmp = Bitmap.createBitmap(TEST_W, TEST_H, Bitmap.Config.ARGB_8888)
+    private fun detect(h: Long, p: Page, maxSide: Int) = OcrNative.detect(h, p.buf, p.w, p.h, p.stride, maxSide)
+    private fun recognize(h: Long, p: Page, quads: FloatArray) = OcrNative.recognize(h, p.buf, p.w, p.h, p.stride, quads, 0f)
+    private fun quadsOf(boxes: FloatArray) = FloatArray(boxes.size / 12 * 8) { i -> boxes[(i / 8) * 12 + 4 + i % 8] }
+
+    private inline fun <T> withEngine(c: OcrCfg, block: (Long) -> T): T? {
+        val (h, _) = runCatching { create(c) }.getOrElse { return null }
+        if (h == 0L) return null
+        try {
+            return block(h)
+        } finally {
+            OcrNative.destroy(h)
+        }
+    }
+
+    /**
+     * Text drawn with the system font (what the screens show), read with fp32 and with fp16
+     * arithmetic: fp16 is only used when both read exactly the same. Recognition is compared on the
+     * very same boxes (those fp32 found), detection by matching boxes (overlap), so a box that
+     * comes out a little larger or split differently can't shift the comparison of all lines after
+     * it. Timings: the second (warm) run of each.
+     */
+    private fun selfTestLocked(c: OcrCfg): String {
+        if (!modelsPresent()) return JSONObject().put("ok", false).put("error", MISSING).toString()
+        releaseLocked()
+        val pg = page(testImage(TEST_W, TEST_H, TEST_LINES, fill = false))
+        fun fail(what: String) = JSONObject().put("ok", false).put("error", what).toString()
+        var quads32 = FloatArray(0)
+        var boxes32 = FloatArray(0)
+        var texts32 = emptyList<String>()
+        val ms32 = withEngine(c.copy(fp16 = false)) { h ->
+            var ms = 0L
+            repeat(2) {
+                val t0 = SystemClock.elapsedRealtime()
+                boxes32 = detect(h, pg, 0) ?: return fail("fp32 运行失败")
+                quads32 = quadsOf(boxes32)
+                texts32 = recognize(h, pg, quads32)?.toList() ?: return fail("fp32 运行失败")
+                ms = SystemClock.elapsedRealtime() - t0
+            }
+            ms
+        } ?: return fail("fp32 运行失败")
+        var boxes16 = FloatArray(0)
+        var texts16 = emptyList<String>()
+        val ms16 = withEngine(c.copy(fp16 = true)) { h ->
+            var ms = 0L
+            repeat(2) {
+                val t0 = SystemClock.elapsedRealtime()
+                boxes16 = detect(h, pg, 0) ?: return fail("fp16 运行失败")
+                texts16 = recognize(h, pg, quads32)?.toList() ?: return fail("fp16 运行失败")
+                ms = SystemClock.elapsedRealtime() - t0
+            }
+            ms
+        } ?: return fail("fp16 运行失败")
+        val n = texts32.size
+        val same = (0 until minOf(n, texts16.size)).count { texts32[it] == texts16[it] }
+        val matched = matchBoxes(boxes32, boxes16)
+        val detTotal = maxOf(boxes32.size, boxes16.size) / 12
+        val ok = n > 0 && same == n && matched == detTotal
+        return JSONObject().put("ok", ok).put("same", same).put("total", n)
+            .put("detMatched", matched).put("detTotal", detTotal)
+            .put("fp32Ms", ms32).put("fp16Ms", ms16).toString()
+    }
+
+    /** how many boxes of [a] have a box in [b] overlapping it by IoU >= 0.6 (each used once) */
+    private fun matchBoxes(a: FloatArray, b: FloatArray): Int {
+        val used = BooleanArray(b.size / 12)
+        var n = 0
+        for (i in 0 until a.size / 12) {
+            var best = -1
+            var bestIou = 0.6f
+            for (j in used.indices) {
+                if (used[j]) continue
+                val iou = iou(a, i * 12, b, j * 12)
+                if (iou >= bestIou) { bestIou = iou; best = j }
+            }
+            if (best >= 0) { used[best] = true; n++ }
+        }
+        return n
+    }
+
+    private fun iou(a: FloatArray, i: Int, b: FloatArray, j: Int): Float {
+        val l = maxOf(a[i], b[j]); val t = maxOf(a[i + 1], b[j + 1])
+        val r = minOf(a[i + 2], b[j + 2]); val bt = minOf(a[i + 3], b[j + 3])
+        val inter = maxOf(0f, r - l) * maxOf(0f, bt - t)
+        val ua = (a[i + 2] - a[i]) * (a[i + 3] - a[i + 1]) + (b[j + 2] - b[j]) * (b[j + 3] - b[j + 1]) - inter
+        return if (ua <= 0f) 0f else inter / ua
+    }
+
+    /**
+     * Speed of the thread / core / precision settings, on a rendered full screen (1080x2400, the
+     * system font, a mix of sizes, some dark bands; nothing of the user's). Per setting: detection
+     * at long side 1280 (median of 3 after a warm-up run) and recognition per line (the same boxes
+     * for every setting; median of 2 passes after a warm-up pass, batched like in use). fp16 rows
+     * also tell how many lines read differently from fp32. Settings alternate fp32 / fp16 so a
+     * phone that warms up during the test doesn't favour one of them.
+     */
+    private fun benchmarkLocked(): String {
+        if (!modelsPresent()) return JSONObject().put("error", MISSING).toString()
+        releaseLocked()
+        val pg = page(testImage(BENCH_W, BENCH_H, BENCH_LINES, fill = true))
+        val t00 = SystemClock.elapsedRealtime()
+        var quads: FloatArray? = null
+        val rows = org.json.JSONArray()
+        val texts32 = HashMap<String, List<String>>()
+        for ((threads, big) in BENCH_THREADS) for (fp16 in listOf(false, true)) {
+            val c = OcrCfg(threads, big, threads, big, fp16)
+            val row = withEngine(c) { h ->
+                detect(h, pg, BENCH_DET_SIDE) ?: return@withEngine null
+                val det = LongArray(3)
+                var boxes = FloatArray(0)
+                for (k in det.indices) {
+                    val t0 = SystemClock.elapsedRealtime()
+                    boxes = detect(h, pg, BENCH_DET_SIDE) ?: return@withEngine null
+                    det[k] = SystemClock.elapsedRealtime() - t0
+                }
+                if (quads == null) {
+                    // the reading lines for every setting: from the first fp32 detection
+                    val all = quadsOf(boxes)
+                    quads = all.copyOf(minOf(all.size, BENCH_LINES_MAX * 8))
+                }
+                val q = quads!!
+                val lines = q.size / 8
+                var texts = recognize(h, pg, q)?.toList() ?: return@withEngine null
+                val rec = LongArray(2)
+                for (k in rec.indices) {
+                    val t0 = SystemClock.elapsedRealtime()
+                    texts = recognize(h, pg, q)?.toList() ?: return@withEngine null
+                    rec[k] = SystemClock.elapsedRealtime() - t0
+                }
+                det.sort()
+                rec.sort()
+                val r = JSONObject().put("detThreads", threads).put("detBig", big).put("recThreads", threads).put("recBig", big)
+                    .put("fp16", fp16).put("detMs", det[1]).put("boxes", boxes.size / 12).put("lines", lines)
+                    .put("recMsPerLine", (rec[0] + rec[1]) / 2.0 / maxOf(1, lines))
+                val key = "$threads/$big"
+                if (!fp16) texts32[key] = texts
+                else texts32[key]?.let { ref -> r.put("diffLines", ref.indices.count { it >= texts.size || texts[it] != ref[it] }) }
+                r
+            }
+            rows.put(row ?: JSONObject().put("detThreads", threads).put("detBig", big).put("fp16", fp16).put("error", "运行失败"))
+        }
+        return JSONObject().put("rows", rows).put("detSide", BENCH_DET_SIDE).put("totalMs", SystemClock.elapsedRealtime() - t00).toString()
+    }
+
+    /** [lines] drawn once from the top, or repeated until the page is full ([fill]) */
+    private fun testImage(w: Int, h: Int, lines: List<Pair<String, Float>>, fill: Boolean): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.WHITE)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT; color = Color.rgb(29, 33, 41) }
-        val lines = listOf(
-            "验证码 492810，5 分钟内有效" to 40f, "手机 13812345678 / 010-88886666" to 38f, "身份证 11010519900307232X" to 34f,
-            "上海市浦东新区博云路2号3层" to 42f, "订单号 4829 1039 4820 1192" to 30f, "The quick brown fox, 2026-12-02 12:15" to 36f,
-            "密码 P@ssw0rd!99 ¥1,250.00" to 44f, "欧阳娜娜 王小明 林更新 苏晴" to 48f, "zhangsan.dev_2026@example.com" to 32f,
-            "京A88888 粤B·D12345 192.168.1.105" to 38f, "超小字号 紧急联系人 电话" to 27f, "大字号 13700009999" to 56f,
-        )
+        val bg = Paint().apply { color = Color.rgb(30, 30, 30) }
         var y = 80f
-        for ((i, l) in lines.withIndex()) {
+        var i = 0
+        while (y < h - 40f) {
+            val l = lines[i % lines.size]
             p.textSize = l.second
             if (i % 4 == 3) {
                 // a dark band with light text, like dark mode
-                val bg = Paint().apply { color = Color.rgb(30, 30, 30) }
-                c.drawRect(0f, y - l.second * 1.1f, TEST_W.toFloat(), y + l.second * 0.45f, bg)
+                c.drawRect(0f, y - l.second * 1.1f, w.toFloat(), y + l.second * 0.45f, bg)
                 p.color = Color.rgb(229, 229, 229)
             } else p.color = Color.rgb(29, 33, 41)
             c.drawText(l.first, 60f, y, p)
             y += l.second * 2.1f
+            i++
+            if (!fill && i == lines.size) break
         }
         return bmp
     }
@@ -237,5 +355,23 @@ class OcrService : Service() {
         const val MISSING = "MISSING_MODELS"
         private const val TEST_W = 1080
         private const val TEST_H = 1400
+        private val TEST_LINES = listOf(
+            "验证码 492810，5 分钟内有效" to 40f, "手机 13812345678 / 010-88886666" to 38f, "身份证 11010519900307232X" to 34f,
+            "上海市浦东新区博云路2号3层" to 42f, "订单号 4829 1039 4820 1192" to 30f, "The quick brown fox, 2026-12-02 12:15" to 36f,
+            "密码 P@ssw0rd!99 ¥1,250.00" to 44f, "欧阳娜娜 王小明 林更新 苏晴" to 48f, "zhangsan.dev_2026@example.com" to 32f,
+            "京A88888 粤B·D12345 192.168.1.105" to 38f, "超小字号 紧急联系人 电话" to 27f, "大字号 13700009999" to 56f,
+        )
+        private const val BENCH_W = 1080
+        private const val BENCH_H = 2400
+        private const val BENCH_DET_SIDE = 1280
+        private const val BENCH_LINES_MAX = 24
+        /** short labels like an app's screens, and longer sentences */
+        private val BENCH_LINES = listOf(
+            "设置" to 44f, "今天下午三点开会，记得带上周的数据" to 38f, "13812345678" to 34f, "返回" to 40f,
+            "这款手机的续航表现非常出色，重度使用一天没问题" to 36f, "已读" to 30f, "¥1,250.00" to 44f, "The quick brown fox" to 36f,
+            "好的，我明天下午到" to 42f, "关注" to 32f, "上海市浦东新区博云路2号3层" to 38f, "12:15" to 28f,
+        )
+        /** (threads, big cores): the system's placement as before, then kept off the little cores */
+        private val BENCH_THREADS = listOf(4 to false, 4 to true, 3 to true, 2 to true, 1 to true)
     }
 }

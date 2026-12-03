@@ -31,6 +31,7 @@ object Diagnostics {
         val prefs = io.github.capsopasme.assistant.util.Prefs.get(context)
         out.append("识别精度：").append(prefs.ocrPrecision).append(if (prefs.ocrFastDetect) "，快速检测" else "，官方分辨率")
             .append("；自检：").append(io.github.capsopasme.assistant.ocr.OcrSelfTest.describe(prefs.ocrSelfTest, null)).append('\n')
+        out.append("识别线程：").append(io.github.capsopasme.assistant.ocr.OcrEngine.currentCfg(context).describe()).append('\n')
         if (io.github.capsopasme.assistant.ocr.OcrEngine.loaded) {
             out.append("OCR 进程：").append(io.github.capsopasme.assistant.ocr.OcrEngine.nativeStats(context)).append('\n')
         }

@@ -127,30 +127,32 @@ object OcrEngine {
         loaded = false
     }
 
-    private fun engineSettings(ctx: Context): Triple<Int, Boolean, Boolean> {
+    private fun engineSettings(ctx: Context): OcrCfg {
         val p = Prefs.get(ctx)
         val fp16 = when (p.ocrPrecision) {
             Prefs.OCR_FP16 -> true
             Prefs.OCR_FP32 -> false
             else -> p.ocrFp16Verified == BuildConfig.VERSION_CODE
         }
-        return Triple(4, fp16, false)
+        return OcrCfg(p.ocrDetThreads, p.ocrDetBig, p.ocrRecThreads, p.ocrRecBig, fp16)
     }
+
+    /** the settings the models run with (next load) */
+    fun currentCfg(context: Context) = engineSettings(context.applicationContext)
 
     private suspend fun ensureLoaded(ctx: Context): IOcrService {
         val s = bind(ctx)
-        val (threads, fp16, big) = engineSettings(ctx)
-        val key = "$threads/$fp16/$big"
-        if (loadedKey == key) return s
+        val c = engineSettings(ctx)
+        if (loadedKey == c.key) return s
         val t0 = SystemClock.elapsedRealtime()
-        val err = remote { s.load(threads, fp16, big) }
+        val err = remote { s.load(c.detThreads, c.detBig, c.recThreads, c.recBig, c.fp16) }
         if (err == OcrService.MISSING) throw MissingModels()
         if (err != null) throw Failed(err)
-        loadedKey = key
+        loadedKey = c.key
         loaded = true
         OcrStats.loadMs = SystemClock.elapsedRealtime() - t0
         OcrStats.coldLoads++
-        OcrStats.fp16 = fp16
+        OcrStats.fp16 = c.fp16
         return s
     }
 
@@ -336,10 +338,26 @@ object OcrEngine {
         val s = bind(ctx)
         loadedKey = null
         loaded = false
-        val r = JSONObject(call(s) { it.selfTest(4) })
+        val c = engineSettings(ctx)
+        val r = JSONObject(call(s) { it.selfTest(c.detThreads, c.detBig, c.recThreads, c.recBig) })
         val p = Prefs.get(ctx)
         p.ocrFp16Verified = if (r.optBoolean("ok")) BuildConfig.VERSION_CODE else -BuildConfig.VERSION_CODE
         p.ocrSelfTest = r.toString()
+        r
+    }
+
+    /**
+     * Times the thread / core / precision settings on a rendered screen in the OCR process (about
+     * half a minute); see [OcrBench] for reading the result.
+     */
+    suspend fun benchmark(context: Context): JSONObject = mutex.withLock {
+        val ctx = context.applicationContext
+        releaseJob?.cancel()
+        val s = bind(ctx)
+        loadedKey = null
+        loaded = false
+        val r = JSONObject(call(s) { it.benchmark() })
+        if (r.optString("error") == OcrService.MISSING) throw MissingModels()
         r
     }
 

@@ -9,7 +9,10 @@ object OcrNative {
     }
 
     /** 0 on failure, see [lastError]; the buffers are copied */
-    external fun create(det: ByteBuffer, rec: ByteBuffer, dict: String, threads: Int, fp16: Boolean, bigCores: Boolean): Long
+    external fun create(
+        det: ByteBuffer, rec: ByteBuffer, dict: String,
+        detThreads: Int, detBig: Boolean, recThreads: Int, recBig: Boolean, fp16: Boolean,
+    ): Long
     external fun lastError(): String?
     external fun destroy(handle: Long)
     external fun cancel(handle: Long)
