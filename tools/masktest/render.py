@@ -52,10 +52,18 @@ TRUTH_JS = r"""
         const r = rects[0];
         const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
         const el2 = node.parentElement;
-        // partly under something (a translucent sticky bar): reported, not scored
-        const partial = !shows(el2, cx, r.top + (r.bottom - r.top) * 0.2) || !shows(el2, cx, r.top + (r.bottom - r.top) * 0.8);
-        out.push({kind, ch, rect: [r.left * dpr, r.top * dpr, r.right * dpr, r.bottom * dpr],
-                  occluded: !shows(el2, cx, cy), partial});
+        // partly under something (a sticky bar): only the visible rows count; under 60% visible it is
+        // reported, not scored
+        let top = null, bottom = null;
+        for (let k = 0; k < 10; k++) {
+          const y = r.top + (r.bottom - r.top) * (k + 0.5) / 10;
+          if (shows(el2, cx, y)) { if (top === null) top = k; bottom = k + 1; }
+        }
+        const vis = top === null ? 0 : (bottom - top) / 10;
+        const vt = top === null ? r.top : r.top + (r.bottom - r.top) * top / 10;
+        const vb = top === null ? r.bottom : r.top + (r.bottom - r.top) * bottom / 10;
+        out.push({kind, ch, rect: [r.left * dpr, vt * dpr, r.right * dpr, vb * dpr],
+                  occluded: !shows(el2, cx, cy), partial: vis < 0.6});
       }
     }
   }
@@ -86,6 +94,7 @@ async def main():
     ap.add_argument("--chrome", default=os.environ.get("CHROME_PATH", ""))
     ap.add_argument("--pages", default=str(pathlib.Path(__file__).parent / "pages"))
     ap.add_argument("--scrolls", type=int, default=4)
+    ap.add_argument("--zooms", default=",".join(str(z) for z in ZOOMS), help="comma-separated page zoom levels")
     a = ap.parse_args()
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -102,7 +111,7 @@ async def main():
             await page.goto(html.resolve().as_uri())
             await page.wait_for_timeout(200)
             for theme in THEMES:
-                for zoom in ZOOMS:
+                for zoom in [float(z) for z in a.zooms.split(",")]:
                     await page.evaluate("([t, z]) => { document.body.className = t; document.body.style.zoom = z; window.scrollTo(0, 0); }", [theme, zoom])
                     await page.wait_for_timeout(100)
                     total = await page.evaluate("document.documentElement.scrollHeight")

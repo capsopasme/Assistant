@@ -101,18 +101,16 @@ TextMask segmentMask(const OcrLine& L, const Ink& ink, int a, int b, const RecTe
             if (isCjkLike(r.text[i]) && isCjkLike(r.text[i + 1])) wide.push_back(centre(i + 1) - centre(i));
         float em = Hpx * 0.72f / Lpx;
         if (wide.size() >= 2) { std::nth_element(wide.begin(), wide.begin() + wide.size() / 2, wide.end()); em = wide[wide.size() / 2]; }
-        auto width = [&](int i) {
-            char32_t c = r.text[i];
-            if (isSpace(c)) return 0.3f * em;
-            return isCjkLike(c) ? em : 0.56f * em;
-        };
+        auto width = [&](int i) { return advanceEm(r.text[i]) * em; };
         auto gaps = gapsOf(ink, std::max(1, (int)std::lround(0.03f * Hpx)));
         auto nearestGap = [&](float target, float lo, float hi) -> float {
             float best = -1, bestD = 1e9f;
             for (auto& g : gaps) {
                 float gc = (g.first + g.second) / 2.f / K;
                 if (gc < lo || gc > hi) continue;
-                float d = std::abs(gc - target);
+                // a wider blank is the more likely space between two characters (narrow ones are
+                // often inside a CJK glyph: 机 = 木 + 几)
+                float d = std::abs(gc - target) - 0.6f * (float)(g.second - g.first) / K;
                 if (d < bestD) { bestD = d; best = gc; }
             }
             return best;
@@ -381,6 +379,23 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
             for (auto& sp : found) std::fprintf(stderr, "   span [%d,%d) %s '%s'\n", sp.s, sp.e, kindName(sp.kind), toUtf8(p.text.substr(sp.s, sp.e - sp.s)).c_str());
         }
         for (const Span& sp : found) spansToLines(p, sp);
+        // a doubtful character read as its runner-up (a label half under a bar: "账亏" for "账号"):
+        // what that reading finds too
+        {
+            std::u32string alt = p.norm;
+            bool any = false;
+            for (size_t k = 0; k < alt.size() && k < info.size(); k++)
+                if (info[k].conf < 0.6f && info[k].alt && isHan(alt[k]) && isHan(info[k].alt)) { alt[k] = info[k].alt; any = true; }
+            if (any) {
+                for (const Span& sp : findPii(alt, info, cfg.pii)) {
+                    bool dup = false;
+                    for (auto& f0 : found) if (f0.s <= sp.s && f0.e >= sp.e) dup = true;
+                    if (dup) continue;
+                    if (gMaskDebug) std::fprintf(stderr, "   span (runner-up reading '%s') [%d,%d) %s\n", toUtf8(alt).c_str(), sp.s, sp.e, kindName(sp.kind));
+                    spansToLines(p, sp);
+                }
+            }
+        }
         // nothing right above its first line: maybe the rest of something cut off above (a wrapped
         // ID number whose first part is under a bar); its leading digits / address tail are masked
         {
@@ -397,6 +412,22 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
             if (!above) {
                 Span frag = leadingFragment(p.norm);
                 if (frag.e > frag.s) spansToLines(p, frag);
+            }
+            // a few digits alone at the top of the content, in its text column, right under the bars:
+            // the tail of a number whose line scrolled under them ("…112233" showing "233")
+            size_t a = 0, b = std::min(p.norm.size(), p.norm.find(U'\n'));  // its first row
+            while (a < b && isSpace(p.norm[a])) a++;
+            while (b > a && (isSpace(p.norm[b - 1]) || isBreakPunct(p.norm[b - 1]))) b--;
+            bool digitsOnly = b - a >= 2 && b - a <= 7;
+            for (size_t k = a; k < b && digitsOnly; k++) digitsOnly = isDigit(p.norm[k]);
+            if (digitsOnly && f.t < im.h / 5) {
+                bool column = false;
+                for (int li : p.lines)
+                    if (li != p.lines.front() && lines[li].box.t > f.b - h / 3 && std::abs(lines[li].box.l - f.l) <= h / 2) column = true;
+                for (auto& q : paragraphs)
+                    if (&q != &p && q.box.t > f.b && q.box.t < f.b + 4 * h && std::abs(q.box.l - f.l) <= h / 2) column = true;
+                if (gMaskDebug) std::fprintf(stderr, "lone digits at top '%s' column=%d\n", toUtf8(p.norm.substr(a, b - a)).c_str(), column);
+                if (column) spansToLines(p, Span{(int)a, (int)b, K_PHONE, 1});
             }
         }
         // a label alone at the end ("收货地址：") takes its value from the paragraph to its right or below
@@ -615,6 +646,8 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                         float od = 1e9f;
                         for (size_t q = 0; q < L.rec.text.size(); q++) {
                             float oc = (L.rec.u0[q] + L.rec.u1[q]) / 2;
+                            // only characters the first reading put outside this block
+                            if (oc >= masked[mi].first && oc <= masked[mi].second) continue;
                             if (normalizeForMatch(std::u32string(1, L.rec.text[q]))[0] != normalizeForMatch(std::u32string(1, r2.text[k]))[0]) continue;
                             if (std::abs(oc - c) < od) { od = std::abs(oc - c); o = (int)q; }
                         }
@@ -663,12 +696,26 @@ MaskPlan planMasks(OcrEngine& eng, const Image& im, const MaskConfig& cfg, const
                             // block's edge) and the next character is the real one
                             int next = orig + (rightSide ? 1 : -1);
                             char32_t mark = origNorm[orig];
-                            bool isMark = isBreakPunct(mark) || std::u32string(U"()[]（）【】《》「」『』〈〉<>\"'“”‘’").find(mark) != std::u32string::npos;
+                            bool isMark = isBreakPunct(mark) || std::u32string(U":;,.()[]（）【】《》「」『』〈〉<>\"'“”‘’").find(mark) != std::u32string::npos;
+                            // a mark is thin and its position reads loosely
+                            if (isMark && seenNorm[seen] == mark && std::abs(oc - c) < 2 * em) return;
+                            // the first reading placed a mark just inside the block's edge, the second just outside
+                            int inner = orig + (rightSide ? -1 : 1);
+                            if (inner >= 0 && inner < (int)L.rec.text.size() && seenNorm[seen] == origNorm[inner]) {
+                                char32_t im2 = origNorm[inner];
+                                bool innerMark = isBreakPunct(im2) || std::u32string(U":;,.()[]（）【】《》「」『』〈〉<>\"'“”‘’").find(im2) != std::u32string::npos;
+                                float ic = (L.rec.u0[inner] + L.rec.u1[inner]) / 2;
+                                if (innerMark && std::abs(ic - c) < 2 * em) return;
+                            }
                             if (isMark && next >= 0 && next < (int)L.rec.text.size() && seenNorm[seen] == origNorm[next]) {
                                 float nc = (L.rec.u0[next] + L.rec.u1[next]) / 2;
                                 if (std::abs(nc - c) < em) return;
                             }
                         }
+                        if (gMaskDebug)
+                            std::fprintf(stderr, "remnant? seen=%d '%s' c=%.3f orig=%d '%s' oc=%.3f em=%.3f mask=[%.3f,%.3f]\n", seen,
+                                         toUtf8(seenNorm.substr(seen, 1)).c_str(), c, orig, orig >= 0 ? toUtf8(origNorm.substr(orig, 1)).c_str() : "",
+                                         orig >= 0 ? (L.rec.u0[orig] + L.rec.u1[orig]) / 2 : -1.f, em, masked[mi].first, masked[mi].second);
                         addVisible(seen, seen, maskedKinds[mi], "remnant");
                     };
                     check(seenL, origL, false);

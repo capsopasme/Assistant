@@ -34,4 +34,7 @@ inline bool isBreakPunct(char32_t c) {
  */
 std::u32string normalizeForMatch(const std::u32string& s);
 
+/** typical advance of a character in em (CJK 1; Latin by letter class: "il.:" narrow, "mw@" wide) */
+float advanceEm(char32_t c);
+
 }  // namespace oc

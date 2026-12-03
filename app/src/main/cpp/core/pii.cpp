@@ -534,6 +534,12 @@ int nameValue(const S& t, size_t v, bool strong) {
         for (auto& h : honorifics())
             for (size_t k = v + 1; k + h.size() <= v + len; k++)
                 if (matchAt(t, k, h)) { len = k - v; break; }
+        // nor the next field's label when the space between was lost ("李雷　地址：" read as one)
+        static const auto nextLabels = Ulist({"地址", "电话", "手机", "联系", "邮箱", "身份证", "收件", "收货", "备注", "性别", "年龄",
+                                              "单位", "公司", "电邮", "微信", "账号", "卡号", "号码"});
+        for (size_t k = v + 2; k < v + len; k++)
+            for (auto& lb : nextLabels)
+                if (matchAt(t, k, lb)) { len = std::min(len, k - v); break; }
         if (len > 4) {
             if (!strong) return 0;
             len = sur && sl == 2 ? 4 : 3;
@@ -718,6 +724,15 @@ void codes(const S& t, const std::vector<NumRun>& runs, std::vector<Span>& out) 
             for (int k = (int)h.e; k < tk.s; k++) if (sentenceBreak(t[k])) broken = true;
             if (!broken) pick = &tk;
             break;
+        }
+        // right after the hint ("验证码为 4928…") a 4-8 digit value is the code even when what
+        // follows misreads as a decimal or a time (a line half cut off by the screen's edge)
+        if (!pick) {
+            int k = (int)h.e;
+            while (k < n && k - (int)h.e < 3 && (isSpace(t[k]) || t[k] == U':' || t[k] == 0xFF1A || t[k] == 0x4E3A /*为*/ || t[k] == 0x662F /*是*/)) k++;
+            int j = k;
+            while (j < n && isDigit(t[j])) j++;
+            if (j - k >= 4 && j - k <= 8 && (k == 0 || !isAsciiAlnum(t[k - 1]))) out.push_back(Span{k, j, K_CODE, 2});
         }
         // backward only in "8392 是您的验证码"
         if (!pick && containsAny(t, h.s >= 4 ? h.s - 4 : 0, h.s, yours)) {
