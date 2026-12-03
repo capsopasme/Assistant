@@ -74,6 +74,36 @@ object RootShell {
         }
     }
 
+    /**
+     * A long-running command (minutes) in a `su` process of its own, so [run]'s shared shell and
+     * its lock stay free meanwhile (the privacy tiles, switches… must not wait behind it). stderr
+     * merged; code -1 = no root / timed out (the command itself can't be killed from here: it
+     * runs as root; it ends when it ends).
+     */
+    suspend fun runSeparate(cmd: String, timeoutMs: Long): Result = withContext(Dispatchers.IO) {
+        val p = try {
+            ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+        } catch (e: Exception) {
+            return@withContext Result(-1, "su 不可用")
+        }
+        runCatching { p.outputStream.close() }
+        val out = StringBuffer()
+        val reader = Thread({
+            runCatching {
+                BufferedReader(InputStreamReader(p.inputStream, Charsets.UTF_8)).use { r ->
+                    while (true) out.append(r.readLine() ?: break).append('\n')
+                }
+            }
+        }, "su-separate").apply { isDaemon = true; start() }
+        val done = kotlinx.coroutines.runInterruptible { p.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }
+        if (!done) {
+            runCatching { p.inputStream.close() }
+            return@withContext Result(-1, "超时")
+        }
+        kotlinx.coroutines.runInterruptible { reader.join(2_000) }
+        Result(p.exitValue(), out.toString().trim())
+    }
+
     private fun ensureStarted(): Boolean {
         process?.let { p -> if (p.isAlive) return true }
         closeLocked()
@@ -108,9 +138,10 @@ object RootShell {
         w.write("( $cmd ) </dev/null 2>&1; echo \"$marker \$?\"\n")
         w.flush()
         val out = StringBuilder()
-        val deadline = System.currentTimeMillis() + timeoutMs
+        // monotonic: the wall clock jumps when the time is set (NTP right after boot)
+        val deadline = System.nanoTime() / 1_000_000 + timeoutMs
         while (true) {
-            val left = deadline - System.currentTimeMillis()
+            val left = deadline - System.nanoTime() / 1_000_000
             if (left <= 0) {
                 closeLocked()
                 return Result(-1, "超时")

@@ -149,7 +149,8 @@ object ChgCtl {
 
     suspend fun log(lines: Int = 120): String = RootShell.run("$CLI log $lines", 8_000).out
 
-    suspend fun calibrate(): RootShell.Result = RootShell.run("$CLI calibrate 2>&1", 240_000)
+    // minutes: in its own su process, not holding the shared root shell (and every root action) meanwhile
+    suspend fun calibrate(): RootShell.Result = RootShell.runSeparate("$CLI calibrate 2>&1", 240_000)
 
     suspend fun restart(): RootShell.Result = RootShell.run("$CLI restart 2>&1", 20_000)
 
