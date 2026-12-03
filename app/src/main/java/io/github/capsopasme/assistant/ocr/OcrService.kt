@@ -173,7 +173,8 @@ class OcrService : Service() {
      * arithmetic: fp16 is only used when both read exactly the same. Recognition is compared on the
      * very same boxes (those fp32 found), detection by matching boxes (overlap), so a box that
      * comes out a little larger or split differently can't shift the comparison of all lines after
-     * it. Timings: the second (warm) run of each.
+     * it. Both readings are scored against the drawn text (edit distance): fp16 passes when it
+     * finds the same boxes and makes no more mistakes than fp32. Timings: the second (warm) run.
      */
     private fun selfTestLocked(c: OcrCfg): String {
         if (!modelsPresent()) return JSONObject().put("ok", false).put("error", MISSING).toString()
@@ -210,10 +211,63 @@ class OcrService : Service() {
         val same = (0 until minOf(n, texts16.size)).count { texts32[it] == texts16[it] }
         val matched = matchBoxes(boxes32, boxes16)
         val detTotal = maxOf(boxes32.size, boxes16.size) / 12
-        val ok = n > 0 && same == n && matched == detTotal
+        // against what was drawn: per drawn line, the boxes on it joined left to right
+        val read32 = perLine(boxes32, texts32)
+        val read16 = perLine(boxes32, texts16)
+        var err32 = 0
+        var err16 = 0
+        val diffs = org.json.JSONArray()
+        for ((k, l) in TEST_LINES.withIndex()) {
+            val e32 = editDistance(norm(read32[k]), norm(l.first))
+            val e16 = editDistance(norm(read16[k]), norm(l.first))
+            err32 += e32
+            err16 += e16
+            if (read32[k] != read16[k]) {
+                diffs.put(JSONObject().put("truth", l.first).put("fp32", read32[k]).put("fp16", read16[k]).put("err32", e32).put("err16", e16))
+            }
+        }
+        // fp16 is fine when it reads what was drawn at least as well as fp32 does, and finds the
+        // same boxes (two runs differing in a character both of them get wrong don't count)
+        val ok = n > 0 && matched == detTotal && err16 <= err32
         return JSONObject().put("ok", ok).put("same", same).put("total", n)
             .put("detMatched", matched).put("detTotal", detTotal)
+            .put("err32", err32).put("err16", err16).put("chars", TEST_LINES.sumOf { norm(it.first).length })
+            .put("diffs", diffs)
             .put("fp32Ms", ms32).put("fp16Ms", ms16).toString()
+    }
+
+    /** the texts of [boxes] grouped by the self-test line they sit on (nearest centre), left to right */
+    private fun perLine(boxes: FloatArray, texts: List<String>): List<String> {
+        val centers = testLineCenters()
+        val parts = List(centers.size) { ArrayList<Pair<Float, String>>() }
+        for (i in 0 until minOf(boxes.size / 12, texts.size)) {
+            val cy = (boxes[i * 12 + 1] + boxes[i * 12 + 3]) / 2
+            val k = centers.indices.minByOrNull { kotlin.math.abs(centers[it] - cy) } ?: continue
+            parts[k] += boxes[i * 12] to texts[i]
+        }
+        return parts.map { p -> p.sortedBy { it.first }.joinToString(" ") { it.second } }
+    }
+
+    /** vertical centres of the self-test lines, as [testImage] draws them */
+    private fun testLineCenters(): List<Float> {
+        var y = 80f
+        return TEST_LINES.map { l -> (y - l.second * 0.35f).also { y += l.second * 2.1f } }
+    }
+
+    /** compatibility form (full-width letters and digits as ASCII), no spaces */
+    private fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).filterNot { it.isWhitespace() }
+
+    private fun editDistance(a: String, b: String): Int {
+        val x = a.codePoints().toArray()
+        val y = b.codePoints().toArray()
+        var prev = IntArray(y.size + 1) { it }
+        var cur = IntArray(y.size + 1)
+        for (i in 1..x.size) {
+            cur[0] = i
+            for (j in 1..y.size) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+            val t = prev; prev = cur; cur = t
+        }
+        return prev[y.size]
     }
 
     /** how many boxes of [a] have a box in [b] overlapping it by IoU >= 0.6 (each used once) */
