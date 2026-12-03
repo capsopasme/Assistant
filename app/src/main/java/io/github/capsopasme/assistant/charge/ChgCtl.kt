@@ -17,10 +17,13 @@ import org.json.JSONObject
 object ChgCtl {
     const val MODDIR = "/data/adb/modules/chgctl"
     const val CLI = "$MODDIR/bin/chgctl"
-    const val CTL = "/data/local/tmp/chgctl/ctl"
+    /** Command queue, root-only tmpfs (ChgCtl ≥ v1.3.1). */
+    const val CTL = "/dev/chgctl/cmd/ctl"
+    /** Queue of ChgCtl ≤ v1.3.0 (shell-writable; removed by newer daemons). */
+    const val CTL_LEGACY = "/data/local/tmp/chgctl/ctl"
     const val ICON_CONF = "/data/adb/chgctl/icon.conf"
 
-    /** state/command protocol this app speaks (ChgCtl v1.3.0) */
+    /** state/command protocol this app speaks (ChgCtl v1.3.0+) */
     const val PROTO = 2
 
     /** Commands the daemon understands; nothing else is ever written to its queue. */
@@ -130,7 +133,9 @@ object ChgCtl {
         val pidf = "/dev/chgctl/daemon.pid"
         val r = RootShell.run(
             "read -r p < $pidf 2>/dev/null && [ -n \"\$p\" ] && kill -0 \"\$p\" 2>/dev/null && " +
-                "[ -d ${CTL.substringBeforeLast('/')} ] && printf '%s\\n' $lines >> $CTL",
+                "if [ -d ${CTL.substringBeforeLast('/')} ]; then printf '%s\\n' $lines >> $CTL; " +
+                "elif [ -d ${CTL_LEGACY.substringBeforeLast('/')} ]; then printf '%s\\n' $lines >> $CTL_LEGACY; " +
+                "else false; fi",
             6_000,
         )
         return r.ok
