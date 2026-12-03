@@ -6,7 +6,7 @@ import android.os.Bundle;
 
 interface IOcrService {
     /** loads the models (again only when the settings changed); null on success, else the reason */
-    String load(int threads, boolean fp16, boolean bigCores);
+    String load(int detThreads, boolean detBig, int recThreads, boolean recBig, boolean fp16);
     /** per box: bounds l, t, r, b, then the quad's 8 coordinates */
     float[] detect(in Bundle image, int maxSide);
     /** texts for quads (8 floats each); lines read with less confidence than minConf are "" */
@@ -18,6 +18,11 @@ interface IOcrService {
     /** frees the models; the process exits once nobody is bound */
     void release();
     String stats();
-    /** fp32 vs fp16 on text drawn with the system font: JSON {"ok":…, "same":…, "total":…, "fp32Ms":…, "fp16Ms":…} */
-    String selfTest(int threads);
+    /**
+     * fp32 vs fp16 on text drawn with the system font, with these threads: JSON {"ok", "same",
+     * "total" (recognition of the same boxes), "detMatched", "detTotal", "fp32Ms", "fp16Ms"}
+     */
+    String selfTest(int detThreads, boolean detBig, int recThreads, boolean recBig);
+    /** speed of thread / core / precision settings on a rendered screen: JSON (OcrService.benchmarkLocked) */
+    String benchmark();
 }

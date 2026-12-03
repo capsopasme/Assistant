@@ -46,6 +46,22 @@ class Prefs(context: Context) {
     val ocrPrecision: String get() = sp.getString(KEY_OCR_PRECISION, OCR_AUTO) ?: OCR_AUTO
     /** text detection on a smaller image (long side 1280) instead of PaddleOCR's own full resolution */
     val ocrFastDetect get() = sp.getBoolean(KEY_OCR_FAST, false)
+    /** OCR threads and cores per network (set from the speed test, see OcrBench) */
+    var ocrDetThreads: Int
+        get() = sp.getInt(KEY_OCR_DET_THREADS, 4).coerceIn(1, 8)
+        set(v) = sp.edit().putInt(KEY_OCR_DET_THREADS, v).apply()
+    var ocrDetBig: Boolean
+        get() = sp.getBoolean(KEY_OCR_DET_BIG, false)
+        set(v) = sp.edit().putBoolean(KEY_OCR_DET_BIG, v).apply()
+    var ocrRecThreads: Int
+        get() = sp.getInt(KEY_OCR_REC_THREADS, 4).coerceIn(1, 8)
+        set(v) = sp.edit().putInt(KEY_OCR_REC_THREADS, v).apply()
+    var ocrRecBig: Boolean
+        get() = sp.getBoolean(KEY_OCR_REC_BIG, false)
+        set(v) = sp.edit().putBoolean(KEY_OCR_REC_BIG, v).apply()
+    var ocrBench: String?
+        get() = sp.getString(KEY_OCR_BENCH, null)
+        set(v) = sp.edit().putString(KEY_OCR_BENCH, v).apply()
     /** the app version whose fp16 self-test passed (negative: failed for that version) */
     var ocrFp16Verified: Int
         get() = sp.getInt(KEY_OCR_FP16_OK, 0)
@@ -90,6 +106,11 @@ class Prefs(context: Context) {
         const val KEY_OCR_FAST = "ocr_fast_detect"
         const val KEY_OCR_FP16_OK = "ocr_fp16_verified"
         const val KEY_OCR_SELFTEST = "ocr_selftest"
+        const val KEY_OCR_DET_THREADS = "ocr_det_threads"
+        const val KEY_OCR_DET_BIG = "ocr_det_big"
+        const val KEY_OCR_REC_THREADS = "ocr_rec_threads"
+        const val KEY_OCR_REC_BIG = "ocr_rec_big"
+        const val KEY_OCR_BENCH = "ocr_bench"
         const val KEY_SHOT_REPORT = "shot_report"
         const val OCR_AUTO = "auto"
         const val OCR_FP32 = "fp32"

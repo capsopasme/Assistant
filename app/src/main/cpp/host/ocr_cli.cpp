@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     std::string det = readFile(models + "/det.mnn"), rec = readFile(models + "/rec.mnn"), keys = readFile(models + "/keys.txt");
     OcrEngine eng;
     EngineConfig cfg;
-    cfg.threads = threads;
+    cfg.detThreads = cfg.recThreads = threads;
     std::string err;
     if (!eng.load(det.data(), det.size(), rec.data(), rec.size(), parseDict(keys), cfg, &err)) {
         std::cerr << "load failed: " << err << "\n";
@@ -67,9 +67,11 @@ int main(int argc, char** argv) {
         DetOptions o;
         o.maxSide = maxSide;
         auto boxes = eng.detect(im, o, nullptr);
+        std::vector<Quad> qs;
+        for (auto& b : boxes) qs.push_back(b.quad);
+        auto lines = eng.recognizeLines(im, qs, nullptr);
         j.key("lines").beginArray();
-        for (auto& b : boxes) {
-            OcrLine l = eng.recognize(im, b.quad, nullptr);
+        for (auto& l : lines) {
             j.beginObject();
             j.key("text").str(toUtf8(l.rec.text));
             j.key("conf").num(l.rec.conf);

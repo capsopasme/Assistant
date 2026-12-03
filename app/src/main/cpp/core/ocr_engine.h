@@ -22,10 +22,14 @@ namespace CV { class ImageProcess; }
 
 namespace oc {
 
+/** Threads and cores, separately for detection (one big image) and recognition (many small ones). */
 struct EngineConfig {
-    int threads = 4;
-    bool fp16 = false;      // ARMv8.2 half-precision arithmetic (only where the CPU has it)
-    bool bigCores = false;  // MNN Power_High: prefer the big cores
+    int detThreads = 4, recThreads = 4;
+    bool fp16 = false;   // ARMv8.2 half-precision arithmetic (only where the CPU has it)
+    // MNN Power_High: the threads are kept off the little cores (the biggest cluster first, then the
+    // next one, until there are as many cores as threads); otherwise the system places them
+    bool detBig = false, recBig = false;
+    int recBatch = 4;    // short lines of equal input width read together, at most this many
 };
 
 struct DetOptions {
@@ -43,6 +47,7 @@ struct OcrLine {
     float detScore = 0;
 };
 
+/** detMs: the last detection; rec*: summed since the models were loaded (resizes: session re-plans) */
 struct EngineStats {
     double loadMs = -1, detMs = -1, recMs = -1;
     int detW = 0, detH = 0, recLines = 0, resizes = 0;
@@ -63,8 +68,11 @@ public:
     const EngineConfig& config() const { return cfg_; }
 
     std::vector<DetBox> detect(const Image& im, const DetOptions& o, const Cancel* cancel);
-    /** one line; vertical boxes (height >= 1.5 x width) are tried both ways, the better kept */
+    /** lines; vertical boxes (height >= 1.5 x width) are tried both ways, the better kept */
+    std::vector<OcrLine> recognizeLines(const Image& im, const std::vector<Quad>& qs, const Cancel* cancel);
     OcrLine recognize(const Image& im, const Quad& q, const Cancel* cancel);
+    /** lines read exactly along their quads (no rotation attempt), batched */
+    std::vector<RecText> recognizeQuads(const Image& im, const std::vector<Quad>& qs, const Cancel* cancel);
     /** one line read exactly along [reading] (no rotation attempt) */
     RecText recognizeQuad(const Image& im, const Quad& reading, const Cancel* cancel) { return recOnce(im, reading, cancel); }
     /** the network input width a line would get (for grouping lines with equal widths) */
@@ -75,6 +83,8 @@ public:
 
 private:
     RecText recOnce(const Image& im, const Quad& reading, const Cancel* cancel);
+    void recBatch(const Image& im, const Quad* const* qs, int n, int W, RecText* out, const Cancel* cancel);
+    int batchFor(int W) const;
     bool runSession(MNN::Interpreter* net, MNN::Session* s, const Cancel* cancel);
 
     EngineConfig cfg_;
@@ -82,7 +92,7 @@ private:
     std::shared_ptr<MNN::Interpreter> det_, rec_;
     MNN::Session* detS_ = nullptr;
     MNN::Session* recS_ = nullptr;
-    int detW_ = 0, detH_ = 0, recW_ = 0;
+    int detW_ = 0, detH_ = 0, recW_ = 0, recN_ = 0;
     std::unique_ptr<MNN::CV::ImageProcess> detProc_, recProc_;
     std::vector<float> recTmp_;
     std::unique_ptr<MNN::Tensor> recHost_;

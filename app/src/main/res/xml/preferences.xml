@@ -251,6 +251,10 @@
             app:key="ocr_selftest"
             app:summary="用系统字体画一屏文字，分别用 fp32 和 fp16 识别，结果完全一致才在「自动」时启用 fp16"
             app:title="运行识别精度自检" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="ocr_bench"
+            app:title="文字识别测速" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="应用" app:iconSpaceReserved="false">

@@ -14,6 +14,7 @@ namespace oc {
 namespace {
 constexpr int kRecH = 48;
 constexpr int kRecMaxW = 3200;
+constexpr int kRecBatchCols = 1280;  // lines per batch x their width, at most
 
 double nowMs() {
     using namespace std::chrono;
@@ -49,7 +50,7 @@ void OcrEngine::unload() {
     recHost_.reset();
     recTmp_.clear();
     recTmp_.shrink_to_fit();
-    detW_ = detH_ = recW_ = 0;
+    detW_ = detH_ = recW_ = recN_ = 0;
 }
 
 bool OcrEngine::load(const void* det, size_t detLen, const void* rec, size_t recLen, const std::u32string& dict,
@@ -65,18 +66,23 @@ bool OcrEngine::load(const void* det, size_t detLen, const void* rec, size_t rec
         unload();
         return false;
     }
-    MNN::ScheduleConfig sc;
-    sc.type = MNN_FORWARD_CPU;
-    sc.numThread = std::max(1, cfg.threads);
-    MNN::BackendConfig bc;
-    bc.precision = cfg.fp16 ? MNN::BackendConfig::Precision_Low : MNN::BackendConfig::Precision_Normal;
-    bc.power = cfg.bigCores ? MNN::BackendConfig::Power_High : MNN::BackendConfig::Power_Normal;
-    bc.memory = MNN::BackendConfig::Memory_Normal;
-    sc.backendConfig = &bc;
-    // one runtime (one thread pool) for both networks
-    auto rt = MNN::Interpreter::createRuntime({sc});
-    detS_ = det_->createSession(sc, rt);
-    recS_ = rec_->createSession(sc, rt);
+    // one runtime (thread pool) per network: detection and recognition may want different threads
+    auto makeSession = [](MNN::Interpreter* net, int threads, bool big, bool fp16) -> MNN::Session* {
+        MNN::ScheduleConfig sc;
+        sc.type = MNN_FORWARD_CPU;
+        sc.numThread = std::clamp(threads, 1, 8);
+        MNN::BackendConfig bc;
+        bc.precision = fp16 ? MNN::BackendConfig::Precision_Low : MNN::BackendConfig::Precision_Normal;
+        bc.power = big ? MNN::BackendConfig::Power_High : MNN::BackendConfig::Power_Normal;
+        bc.memory = MNN::BackendConfig::Memory_Normal;
+        sc.backendConfig = &bc;
+        auto rt = MNN::Interpreter::createRuntime({sc});
+        // planned on the first real input size, not on the model's placeholder size first
+        net->setSessionMode(MNN::Interpreter::Session_Resize_Defer);
+        return net->createSession(sc, rt);
+    };
+    detS_ = makeSession(det_.get(), cfg.detThreads, cfg.detBig, cfg.fp16);
+    recS_ = makeSession(rec_.get(), cfg.recThreads, cfg.recBig, cfg.fp16);
     if (!detS_ || !recS_) {
         if (err) *err = "无法创建推理会话";
         unload();
@@ -175,67 +181,132 @@ int cropWidth(const Quad& q) {
 
 int OcrEngine::recWidthFor(const Quad& q) { return bucketWidth(std::max(1, cropWidth(q))); }
 
-RecText OcrEngine::recOnce(const Image& im, const Quad& q, const Cancel* cancel) {
-    RecText none;
-    const int rw = cropWidth(q);
-    if (rw <= 0) return none;
-    const int W = bucketWidth(rw);
+int OcrEngine::batchFor(int W) const {
+    // several short lines in one run: the per-run overhead and the big classifier at the end are
+    // shared (measured: a third less time per line at width 320). Capped by the total width, which
+    // also caps the output (steps x 18710 classes) at what one 1280-wide line makes.
+    return std::clamp(kRecBatchCols / W, 1, std::max(1, cfg_.recBatch));
+}
+
+void OcrEngine::recBatch(const Image& im, const Quad* const* qs, int n, int W, RecText* out, const Cancel* cancel) {
     MNN::Tensor* input = rec_->getSessionInput(recS_, nullptr);
-    if (W != recW_) {
-        rec_->resizeTensor(input, {1, 3, kRecH, W});
+    if (W != recW_ || n != recN_) {
+        rec_->resizeTensor(input, {n, 3, kRecH, W});
         rec_->resizeSession(recS_);
         recW_ = W;
-        recHost_.reset(MNN::Tensor::create<float>({1, kRecH, W, 3}, nullptr, MNN::Tensor::TENSORFLOW));
+        recN_ = n;
+        recHost_.reset(MNN::Tensor::create<float>({n, kRecH, W, 3}, nullptr, MNN::Tensor::TENSORFLOW));
         stats.resizes++;
     }
-    // network pixel (x, y) -> image point: (0,0) -> p0, (rw,0) -> p1, (0,48) -> p3
-    MNN::CV::Point dst[3] = {{0, 0}, {(float)rw, 0}, {0, (float)kRecH}};
-    MNN::CV::Point src[3] = {{q.p[0].x, q.p[0].y}, {q.p[1].x, q.p[1].y}, {q.p[3].x, q.p[3].y}};
-    MNN::CV::Matrix m;
-    m.setPolyToPoly(dst, src, 3);
-    recProc_->setMatrix(m);
-    recTmp_.resize((size_t)rw * kRecH * 3);
-    recProc_->convert(im.px, im.w, im.h, im.stride, recTmp_.data(), rw, kRecH, 3, 0, halide_type_of<float>());
     float* hp = recHost_->host<float>();
-    std::memset(hp, 0, sizeof(float) * (size_t)W * kRecH * 3);  // padding = 0 after normalisation
-    for (int y = 0; y < kRecH; y++) std::memcpy(hp + (size_t)y * W * 3, recTmp_.data() + (size_t)y * rw * 3, sizeof(float) * rw * 3);
+    const size_t plane = (size_t)W * kRecH * 3;
+    std::memset(hp, 0, sizeof(float) * plane * n);  // padding = 0 after normalisation
+    std::vector<int> rws(n);
+    for (int b = 0; b < n; b++) {
+        const Quad& q = *qs[b];
+        const int rw = cropWidth(q);
+        rws[b] = rw;
+        // network pixel (x, y) -> image point: (0,0) -> p0, (rw,0) -> p1, (0,48) -> p3
+        MNN::CV::Point dst[3] = {{0, 0}, {(float)rw, 0}, {0, (float)kRecH}};
+        MNN::CV::Point src[3] = {{q.p[0].x, q.p[0].y}, {q.p[1].x, q.p[1].y}, {q.p[3].x, q.p[3].y}};
+        MNN::CV::Matrix m;
+        m.setPolyToPoly(dst, src, 3);
+        recProc_->setMatrix(m);
+        recTmp_.resize((size_t)rw * kRecH * 3);
+        recProc_->convert(im.px, im.w, im.h, im.stride, recTmp_.data(), rw, kRecH, 3, 0, halide_type_of<float>());
+        float* dstp = hp + plane * b;
+        for (int y = 0; y < kRecH; y++)
+            std::memcpy(dstp + (size_t)y * W * 3, recTmp_.data() + (size_t)y * rw * 3, sizeof(float) * rw * 3);
+    }
     input->copyFromHostTensor(recHost_.get());
     if (cancelled(cancel)) throw Cancelled();
     if (!runSession(rec_.get(), recS_, cancel)) {
         if (cancelled(cancel)) throw Cancelled();
-        return none;
+        for (int b = 0; b < n; b++) out[b] = RecText();
+        return;
     }
-    MNN::Tensor* out = rec_->getSessionOutput(recS_, nullptr);
-    MNN::Tensor host(out, MNN::Tensor::CAFFE);
-    out->copyToHostTensor(&host);
-    const auto shape = host.shape();  // [1, T, C]
-    if (shape.size() < 3) return none;
-    const int T = shape[shape.size() - 2], C = shape[shape.size() - 1];
-    return ctcDecode(host.host<float>(), T, C, dict_, (float)rw / W);
+    MNN::Tensor* o = rec_->getSessionOutput(recS_, nullptr);
+    MNN::Tensor host(o, MNN::Tensor::CAFFE);
+    o->copyToHostTensor(&host);
+    const auto shape = host.shape();  // [n, T, C]
+    if (shape.size() < 3 || shape[0] != n) {
+        for (int b = 0; b < n; b++) out[b] = RecText();
+        return;
+    }
+    const int T = shape[1], C = shape[2];
+    for (int b = 0; b < n; b++)
+        out[b] = ctcDecode(host.host<float>() + (size_t)b * T * C, T, C, dict_, (float)rws[b] / W);
+}
+
+std::vector<RecText> OcrEngine::recognizeQuads(const Image& im, const std::vector<Quad>& qs, const Cancel* cancel) {
+    std::vector<RecText> out(qs.size());
+    if (!loaded() || qs.empty()) return out;
+    double t0 = nowMs();
+    // grouped by network input width (fewer re-plans, and batches need one width)
+    std::vector<int> order;
+    order.reserve(qs.size());
+    for (size_t i = 0; i < qs.size(); i++) if (cropWidth(qs[i]) > 0) order.push_back((int)i);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return recWidthFor(qs[a]) < recWidthFor(qs[b]); });
+    std::vector<const Quad*> group;
+    std::vector<RecText> res;
+    size_t k = 0;
+    while (k < order.size()) {
+        const int W = recWidthFor(qs[order[k]]);
+        const int maxN = batchFor(W);
+        group.clear();
+        while (k < order.size() && (int)group.size() < maxN && recWidthFor(qs[order[k]]) == W) group.push_back(&qs[order[k++]]);
+        res.resize(group.size());
+        recBatch(im, group.data(), (int)group.size(), W, res.data(), cancel);
+        for (size_t b = 0; b < group.size(); b++) out[group[b] - qs.data()] = std::move(res[b]);
+    }
+    stats.recLines += (int)order.size();
+    stats.recMs = (stats.recMs < 0 ? 0 : stats.recMs) + (nowMs() - t0);
+    return out;
+}
+
+RecText OcrEngine::recOnce(const Image& im, const Quad& q, const Cancel* cancel) {
+    RecText r;
+    const int W = recWidthFor(q);
+    if (cropWidth(q) <= 0) return r;
+    const Quad* p = &q;
+    recBatch(im, &p, 1, W, &r, cancel);
+    return r;
+}
+
+namespace {
+Quad turned(const Quad& q) {
+    Quad rot;
+    rot.p[0] = q.p[1]; rot.p[1] = q.p[2]; rot.p[2] = q.p[3]; rot.p[3] = q.p[0];
+    return rot;
+}
+bool looksVertical(const Quad& q) { return q.height() >= 1.5f * q.width(); }
+}  // namespace
+
+std::vector<OcrLine> OcrEngine::recognizeLines(const Image& im, const std::vector<Quad>& qs, const Cancel* cancel) {
+    // PaddleOCR turns tall crops a quarter (vertical text); a short horizontal word in a narrow box
+    // looks the same, so both readings are tried and the more confident one wins
+    std::vector<Quad> all(qs.begin(), qs.end());
+    std::vector<int> alt(qs.size(), -1);
+    for (size_t i = 0; i < qs.size(); i++)
+        if (looksVertical(qs[i])) { alt[i] = (int)all.size(); all.push_back(turned(qs[i])); }
+    auto rec = recognizeQuads(im, all, cancel);
+    std::vector<OcrLine> out(qs.size());
+    for (size_t i = 0; i < qs.size(); i++) {
+        OcrLine& line = out[i];
+        line.quad = qs[i];
+        line.box = qs[i].bounds();
+        line.rec = std::move(rec[i]);
+        if (alt[i] >= 0 && rec[alt[i]].conf > line.rec.conf && !rec[alt[i]].text.empty()) {
+            line.rec = std::move(rec[alt[i]]);
+            line.quad = all[alt[i]];
+        }
+    }
+    return out;
 }
 
 OcrLine OcrEngine::recognize(const Image& im, const Quad& q, const Cancel* cancel) {
-    double t0 = nowMs();
-    OcrLine line;
-    line.quad = q;
-    line.box = q.bounds();
-    if (!loaded()) return line;
-    const float cw = q.width(), ch = q.height();
-    line.rec = recOnce(im, q, cancel);
-    if (ch >= 1.5f * cw) {
-        // PaddleOCR turns such crops a quarter (vertical text); a short horizontal word in a narrow
-        // box looks the same, so both readings are tried and the more confident one wins
-        Quad rot;
-        rot.p[0] = q.p[1]; rot.p[1] = q.p[2]; rot.p[2] = q.p[3]; rot.p[3] = q.p[0];
-        RecText r2 = recOnce(im, rot, cancel);
-        if (r2.conf > line.rec.conf && !r2.text.empty()) {
-            line.rec = r2;
-            line.quad = rot;
-        }
-    }
-    stats.recLines++;
-    stats.recMs = (stats.recMs < 0 ? 0 : stats.recMs) + (nowMs() - t0);
-    return line;
+    auto v = recognizeLines(im, {q}, cancel);
+    return std::move(v[0]);
 }
 
 }  // namespace oc
