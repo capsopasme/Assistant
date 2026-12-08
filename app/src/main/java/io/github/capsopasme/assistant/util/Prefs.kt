@@ -83,6 +83,46 @@ class Prefs(context: Context) {
     /** the user's own words that are always masked (one per line or separated by spaces / commas) */
     val shotKeywords: List<String>
         get() = (sp.getString(KEY_SHOT_KEYWORDS, null) ?: "").split(Regex("[\\s,，、;；]+")).map { it.trim() }.filter { it.length >= 2 }
+    // --- offline translation (Hy-MT3, ":translate" process) ---
+    /** model file: MtModels.Variant id */
+    var mtModel: String
+        get() = sp.getString(KEY_MT_MODEL, null) ?: "q8_0"
+        set(v) = sp.edit().putString(KEY_MT_MODEL, v).apply()
+    /** compute threads (on the mid cores) */
+    val mtThreads: Int get() = sp.getString(KEY_MT_THREADS, null)?.toIntOrNull()?.coerceIn(1, 6) ?: 4
+    /** how long the model stays loaded after the last keyboard translation */
+    val mtKeepMs: Long get() = sp.getString(KEY_MT_KEEP, null)?.toLongOrNull()?.coerceIn(15_000, 1_800_000) ?: 120_000L
+    /** greedy decoding instead of the model's recommended sampling (fixed seed either way) */
+    val mtGreedy get() = sp.getBoolean(KEY_MT_GREEDY, false)
+    /** Audio Input's keyboard may ask for translations (中→英 button) */
+    val mtBridge get() = sp.getBoolean(KEY_MT_BRIDGE, true)
+    /** crash times of the translation process (ms, comma separated), for the breaker */
+    var mtCrashes: String
+        get() = sp.getString(KEY_MT_CRASHES, "") ?: ""
+        set(v) = sp.edit().putString(KEY_MT_CRASHES, v).apply()
+    /** the last speed test (JSON) */
+    var mtBench: String?
+        get() = sp.getString(KEY_MT_BENCH, null)
+        set(v) = sp.edit().putString(KEY_MT_BENCH, v).apply()
+
+    // --- bilingual captions ---
+    /** what is captioned: CAPTION_SYSTEM (what the phone plays, root) or CAPTION_MIC */
+    val captionSource: String get() = sp.getString(KEY_CAPTION_SOURCE, CAPTION_SYSTEM) ?: CAPTION_SYSTEM
+    /** language the captions are translated into */
+    val captionTarget: String get() = sp.getString(KEY_CAPTION_TARGET, "zh") ?: "zh"
+    /** CAPTION_BOTH, CAPTION_TRANSLATION, CAPTION_ORIGINAL */
+    val captionShow: String get() = sp.getString(KEY_CAPTION_SHOW, CAPTION_BOTH) ?: CAPTION_BOTH
+    /** give the model the previous sentence as background */
+    val captionContext get() = sp.getBoolean(KEY_CAPTION_CONTEXT, false)
+    val captionTextSp: Int get() = sp.getString(KEY_CAPTION_TEXT_SP, null)?.toIntOrNull()?.coerceIn(10, 32) ?: 15
+    /** where the user dragged the caption bar: fraction of the screen height (top of the bar) */
+    var captionY: Float
+        get() = sp.getFloat(KEY_CAPTION_Y, 0.72f).coerceIn(0f, 0.95f)
+        set(v) = sp.edit().putFloat(KEY_CAPTION_Y, v).apply()
+    /** stop captions when the battery is hot / low */
+    val captionHeatGuard get() = sp.getBoolean(KEY_CAPTION_HEAT_GUARD, true)
+    val captionBatteryGuard get() = sp.getBoolean(KEY_CAPTION_BATTERY_GUARD, true)
+
     /** The user generated ChgCtl's icon.conf once: keep it current after boots / SystemUI updates. */
     var chargeIconSetup: Boolean
         get() = sp.getBoolean(KEY_CHARGE_ICON_SETUP, false)
@@ -120,6 +160,27 @@ class Prefs(context: Context) {
         const val KEY_GESTURE_NAV = "gesture_nav_assist"
         const val KEY_SHOT_THUMB = "shot_thumb"
         const val KEY_SHOT_KEYWORDS = "shot_keywords"
+
+        const val KEY_MT_MODEL = "mt_model"
+        const val KEY_MT_THREADS = "mt_threads"
+        const val KEY_MT_KEEP = "mt_keep_ms"
+        const val KEY_MT_GREEDY = "mt_greedy"
+        const val KEY_MT_BRIDGE = "mt_bridge"
+        const val KEY_MT_CRASHES = "mt_crashes"
+        const val KEY_MT_BENCH = "mt_bench"
+        const val KEY_CAPTION_SOURCE = "caption_source"
+        const val KEY_CAPTION_TARGET = "caption_target"
+        const val KEY_CAPTION_SHOW = "caption_show"
+        const val KEY_CAPTION_CONTEXT = "caption_context"
+        const val KEY_CAPTION_TEXT_SP = "caption_text_sp"
+        const val KEY_CAPTION_Y = "caption_y"
+        const val KEY_CAPTION_HEAT_GUARD = "caption_heat_guard"
+        const val KEY_CAPTION_BATTERY_GUARD = "caption_battery_guard"
+        const val CAPTION_SYSTEM = "system"
+        const val CAPTION_MIC = "mic"
+        const val CAPTION_BOTH = "both"
+        const val CAPTION_TRANSLATION = "translation"
+        const val CAPTION_ORIGINAL = "original"
 
         const val MAP_COMAPS = "comaps"
         const val MAP_AMAP = "amap"

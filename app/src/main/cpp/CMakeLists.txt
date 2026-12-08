@@ -1,10 +1,12 @@
 # Native OCR / masking core. The same sources build
 #  - libocrcore.so for the app (Android, through Gradle), and
 #  - ocr_cli / pii_test for the host (CI runs the very code that ships on real screenshots).
+# The translation core (libmtcore.so, Hy-MT3 on llama.cpp) lives in mt/ and is added for Android.
 #
 # Dependencies are prepared by .github/scripts/build-native-deps.sh:
-#   MNN_ROOT  : MNN install for this target (include/, lib/libMNN.a)
-#   ZXING_SRC : zxing-cpp source tree
+#   MNN_ROOT   : MNN install for this target (include/, lib/libMNN.a)
+#   ZXING_SRC  : zxing-cpp source tree
+#   LLAMA_ROOT : llama.cpp install for this target (mt/ only)
 cmake_minimum_required(VERSION 3.22.1)
 project(ocrcore CXX)
 
@@ -61,6 +63,11 @@ if(ANDROID)
         -Wl,--exclude-libs,ALL
         -Wl,-z,max-page-size=16384
         -Wl,--build-id=sha1)
+endif()
+
+# the translation core: always for the app; for the host CI builds mt/ on its own
+if(ANDROID)
+    add_subdirectory(mt)
 endif()
 
 if(OCR_HOST_TOOLS)

@@ -76,6 +76,19 @@
             app:title="录音" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="翻译" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="translate"
+            app:summary="Hy-MT3 离线翻译模型：下载、测速；给纯语音输入法的「中→英」用"
+            app:title="本地翻译" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="caption"
+            app:summary="给手机正在播放的声音实时加中英字幕（需要 root、离线语音输入）"
+            app:title="双语字幕" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="隐私断流" app:iconSpaceReserved="false">
         <Preference
             app:iconSpaceReserved="false"

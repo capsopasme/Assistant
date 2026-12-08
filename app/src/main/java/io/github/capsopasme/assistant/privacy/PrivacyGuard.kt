@@ -118,6 +118,8 @@ object PrivacyGuard {
      */
     suspend fun set(ctx: Context, s: Shield, block: Boolean): Result {
         val app = ctx.applicationContext
+        // live captions of the microphone can't go on without it
+        if (s == Shield.MIC && block) io.github.capsopasme.assistant.caption.CaptionController.onMicBlocked(app)
         val mine = generation.merge(s, 1, Int::plus)!!
         busy[s] = block
         bump()

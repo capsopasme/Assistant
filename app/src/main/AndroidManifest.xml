@@ -15,6 +15,8 @@
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- dictation: recorded here, recognized by Audio Input's offline recognizer -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- the translation model download keeps the CPU awake while it runs (released when done) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- granted by the setup: exempts the panel from background-start limits -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- brightness / auto-rotate without root, if granted -->
@@ -90,6 +92,7 @@
         <package android:name="com.autonavi.minimap" />
         <package android:name="org.mozilla.fennec_fdroid" />
         <package android:name="io.github.capsopasme.audioinput" />
+        <package android:name="io.github.capsopasme.audioinput.debug" />
         <package android:name="com.xiaomi.mibrain.speech" />
         <package android:name="com.miui.securitycenter" />
         <!-- resolves the bypass icon's drawable id by name -->
@@ -191,6 +194,18 @@
             android:exported="false"
             android:process=":ocr" />
 
+        <!-- offline translation (llama.cpp) in a process of its own: exits when the model is released -->
+        <service
+            android:name=".translate.TranslateService"
+            android:exported="false"
+            android:process=":translate" />
+
+        <!-- Audio Input's keyboard (中→英): callers are checked in code (package + signing key) -->
+        <service
+            android:name=".translate.TranslateBridgeService"
+            android:exported="true"
+            tools:ignore="ExportedService" />
+
         <!-- digital assistant, kept bound by the system; the panel is drawn in its session window -->
         <service
             android:name=".vis.AssistVoiceService"
@@ -244,6 +259,19 @@
             android:name=".record.RecordSettingsActivity"
             android:exported="false"
             android:label="@string/record_title"
+            android:theme="@style/Theme.Assistant.Settings" />
+
+        <activity
+            android:name=".translate.TranslateSettingsActivity"
+            android:exported="false"
+            android:label="@string/translate_title"
+            android:theme="@style/Theme.Assistant.Settings" />
+
+        <!-- caption settings; long-pressing the caption tile opens it -->
+        <activity
+            android:name=".caption.CaptionSettingsActivity"
+            android:exported="false"
+            android:label="@string/caption_title"
             android:theme="@style/Theme.Assistant.Settings" />
 
         <!-- long-pressing any of the app's tiles: routes to the page of the tile that was pressed -->
@@ -306,6 +334,21 @@
             android:exported="true"
             android:icon="@drawable/ic_tile_bypass"
             android:label="@string/tile_bypass"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- live bilingual captions on / off -->
+        <service
+            android:name=".caption.CaptionTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_caption"
+            android:label="@string/tile_caption"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

@@ -28,7 +28,10 @@ object ScreenCapture {
 
     class Failed(message: String) : Exception(message)
 
-    suspend fun capture(): Bitmap = withContext(Dispatchers.IO) {
+    /** a screenshot without the caption bar on it (see CaptionOverlay.withHidden) */
+    suspend fun capture(): Bitmap = io.github.capsopasme.assistant.caption.CaptionOverlay.withHidden { captureNow() }
+
+    private suspend fun captureNow(): Bitmap = withContext(Dispatchers.IO) {
         val p = try {
             // stderr goes to /dev/null: an unread stderr pipe must never fill up and block screencap
             ProcessBuilder("su", "-c", "/system/bin/screencap 2>/dev/null").start()

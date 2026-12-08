@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Offline translation (Hy-MT3 1.8B), see TranslateSettingsFragment. -->
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="模型" app:iconSpaceReserved="false">
+        <ListPreference
+            app:defaultValue="q8_0"
+            app:entries="@array/mt_model_labels"
+            app:entryValues="@array/mt_model_values"
+            app:iconSpaceReserved="false"
+            app:key="mt_model"
+            app:title="模型文件"
+            app:useSimpleSummaryProvider="true" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="mt_status"
+            app:title="下载" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="mt_import"
+            app:summary="电脑上下好的 .gguf（魔搭 Tencent-Hunyuan/Hy-MT3-1.8B-GGUF），复制到手机后从这里选。会校验 SHA-256"
+            app:title="从文件导入" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="mt_delete"
+            app:title="删除模型文件" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="试一试" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="mt_test"
+            app:summary="输入一句话，中文译成英文，其他语言译成中文，显示用时"
+            app:title="试译" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="mt_bench"
+            app:summary="同一组句子分别用 2 / 3 / 4 线程各译一遍，比较速度（约一分钟）"
+            app:title="测速" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="运行" app:iconSpaceReserved="false">
+        <ListPreference
+            app:defaultValue="4"
+            app:entries="@array/mt_threads_labels"
+            app:entryValues="@array/mt_threads_values"
+            app:iconSpaceReserved="false"
+            app:key="mt_threads"
+            app:title="线程数（只用中核）"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="120000"
+            app:entries="@array/mt_keep_labels"
+            app:entryValues="@array/mt_keep_values"
+            app:iconSpaceReserved="false"
+            app:key="mt_keep_ms"
+            app:title="用完后保留模型"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="mt_greedy"
+            app:summary="关闭时用官方推荐的采样参数（同一句话结果也固定）；打开后每步取最可能的词，译文更保守"
+            app:title="贪心解码" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="mt_bridge"
+            app:summary="语音键盘顶栏的「中→英」按钮：说中文，上屏英文"
+            app:title="允许纯语音输入法调用" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:isPreferenceVisible="false"
+            app:key="mt_enable"
+            app:summary="翻译进程 10 分钟内崩溃了 3 次，已自动暂停。点这里重新启用"
+            app:title="重新启用翻译" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="诊断" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="mt_diag"
+            app:title="引擎状态" />
+    </PreferenceCategory>
+</PreferenceScreen>

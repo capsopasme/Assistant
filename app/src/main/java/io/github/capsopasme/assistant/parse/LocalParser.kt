@@ -176,6 +176,9 @@ object LocalParser {
         "科学上网" to SwitchTarget.VPN, "翻墙" to SwitchTarget.VPN, "魔法" to SwitchTarget.VPN,
         // the privacy shields ("打开相机" is still the camera app: "相机" is not a switch word)
         "麦克风" to SwitchTarget.MICROPHONE, "话筒" to SwitchTarget.MICROPHONE, "摄像头" to SwitchTarget.CAMERA,
+        // live captions
+        "双语字幕" to SwitchTarget.CAPTION, "实时字幕" to SwitchTarget.CAPTION, "翻译字幕" to SwitchTarget.CAPTION,
+        "同声传译" to SwitchTarget.CAPTION, "同传" to SwitchTarget.CAPTION, "字幕" to SwitchTarget.CAPTION,
     ).sortedByDescending { it.first.length }
 
     private val ON_WORDS = setOf(
