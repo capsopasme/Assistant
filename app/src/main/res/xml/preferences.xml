@@ -68,6 +68,14 @@
             app:title="充电控制" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="录音" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="record"
+            app:summary="低功耗只录人声、开关磁贴、自动停止条件（需要 recctl 模块）"
+            app:title="录音" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="隐私断流" app:iconSpaceReserved="false">
         <Preference
             app:iconSpaceReserved="false"

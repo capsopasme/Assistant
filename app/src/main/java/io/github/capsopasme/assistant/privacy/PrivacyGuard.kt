@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import io.github.capsopasme.assistant.record.RecCtl
 import io.github.capsopasme.assistant.system.RootShell
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -179,6 +180,8 @@ object PrivacyGuard {
         sensorPrivacy("microphone", block, users).let { if (!it.ok) return it }
         setWanted(ctx, Shield.MIC, block)
         flag("mic", if (block) "1" else null)
+        // recctl reads this flag: pause / resume a recording now rather than at its next check
+        RecCtl.recheckSoon()
         // the audio service applies its part on its own thread
         var muted = micMuted(ctx)
         val deadline = SystemClock.elapsedRealtime() + 1_200

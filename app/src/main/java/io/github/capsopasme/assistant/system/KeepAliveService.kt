@@ -22,6 +22,7 @@ import io.github.capsopasme.assistant.charge.ChargeHints
 import io.github.capsopasme.assistant.charge.IconSetup
 import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.privacy.PrivacyWatch
+import io.github.capsopasme.assistant.record.RecCtl
 import io.github.capsopasme.assistant.settings.SettingsActivity
 import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.voice.VoiceInput
@@ -106,6 +107,8 @@ class KeepAliveService : Service() {
         }.onFailure { Log.w(TAG, "could not watch screen/power: ${it.message}") }
         // learn ChgCtl's state (auto rule, plug state) so screen hints go out only when needed
         ChargeHints.requestState()
+        // recctl's state once, so the record tile and the settings summary are ready
+        RecCtl.requestState()
         // keep Audio Input's recognizer (and its loaded model) bound while we are alive
         VoiceInput.setResident(this, Prefs.get(this).voiceResident)
         // privacy shields: their watches live in this process; after a restart of the process

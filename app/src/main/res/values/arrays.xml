@@ -79,4 +79,166 @@
         <item>fp32</item>
         <item>fp16</item>
     </string-array>
+    <string-array name="record_vad_labels">
+        <item>只存人声（TEN VAD，推荐）</item>
+        <item>只存人声（能量检测，备用）</item>
+        <item>全程录音（静音时极低码率）</item>
+    </string-array>
+    <string-array name="record_vad_values">
+        <item>tenvad</item>
+        <item>energy</item>
+        <item>continuous</item>
+    </string-array>
+    <string-array name="record_sens_labels">
+        <item>灵敏：小声、远处也录（可能多录些噪声）</item>
+        <item>标准</item>
+        <item>严格：只录清晰的人声</item>
+    </string-array>
+    <string-array name="record_sens_values">
+        <item>high</item>
+        <item>normal</item>
+        <item>low</item>
+    </string-array>
+    <string-array name="record_hangover_labels">
+        <item>0.8 秒</item>
+        <item>1.5 秒（标准）</item>
+        <item>3 秒</item>
+        <item>5 秒</item>
+    </string-array>
+    <string-array name="record_hangover_values">
+        <item>800</item>
+        <item>1500</item>
+        <item>3000</item>
+        <item>5000</item>
+    </string-array>
+    <string-array name="record_preroll_labels">
+        <item>不保留</item>
+        <item>0.3 秒</item>
+        <item>0.5 秒（标准）</item>
+        <item>1 秒</item>
+    </string-array>
+    <string-array name="record_preroll_values">
+        <item>0</item>
+        <item>300</item>
+        <item>500</item>
+        <item>1000</item>
+    </string-array>
+    <string-array name="record_preset_labels">
+        <item>语音识别：少处理、单麦（推荐）</item>
+        <item>原始信号（不做任何处理）</item>
+        <item>系统默认（带降噪）</item>
+        <item>录像（系统录像用的处理）</item>
+        <item>通话（回声消除、降噪）</item>
+        <item>演唱（低延迟、少处理）</item>
+    </string-array>
+    <string-array name="record_preset_values">
+        <item>voice_recognition</item>
+        <item>unprocessed</item>
+        <item>generic</item>
+        <item>camcorder</item>
+        <item>voice_communication</item>
+        <item>voice_performance</item>
+    </string-array>
+    <string-array name="record_bitrate_labels">
+        <item>12 kbps（约 5 MB/小时人声）</item>
+        <item>16 kbps（约 7 MB/小时）</item>
+        <item>20 kbps（约 9 MB/小时，推荐）</item>
+        <item>24 kbps（约 11 MB/小时）</item>
+        <item>32 kbps（约 14 MB/小时）</item>
+        <item>48 kbps（约 22 MB/小时）</item>
+    </string-array>
+    <string-array name="record_bitrate_values">
+        <item>12</item>
+        <item>16</item>
+        <item>20</item>
+        <item>24</item>
+        <item>32</item>
+        <item>48</item>
+    </string-array>
+    <string-array name="record_split_labels">
+        <item>不按静音分文件</item>
+        <item>静音 5 分钟后</item>
+        <item>静音 15 分钟后（标准）</item>
+        <item>静音 30 分钟后</item>
+        <item>静音 1 小时后</item>
+    </string-array>
+    <string-array name="record_split_values">
+        <item>0</item>
+        <item>5</item>
+        <item>15</item>
+        <item>30</item>
+        <item>60</item>
+    </string-array>
+    <string-array name="record_filemin_labels">
+        <item>30 分钟</item>
+        <item>1 小时（标准）</item>
+        <item>2 小时</item>
+        <item>4 小时</item>
+    </string-array>
+    <string-array name="record_filemin_values">
+        <item>30</item>
+        <item>60</item>
+        <item>120</item>
+        <item>240</item>
+    </string-array>
+    <string-array name="record_retain_labels">
+        <item>永不自动删除</item>
+        <item>7 天</item>
+        <item>30 天</item>
+        <item>90 天</item>
+        <item>1 年</item>
+    </string-array>
+    <string-array name="record_retain_values">
+        <item>0</item>
+        <item>7</item>
+        <item>30</item>
+        <item>90</item>
+        <item>365</item>
+    </string-array>
+    <string-array name="record_hours_labels">
+        <item>不限</item>
+        <item>2 小时</item>
+        <item>4 小时</item>
+        <item>8 小时</item>
+        <item>12 小时（标准）</item>
+        <item>24 小时</item>
+    </string-array>
+    <string-array name="record_hours_values">
+        <item>0</item>
+        <item>2</item>
+        <item>4</item>
+        <item>8</item>
+        <item>12</item>
+        <item>24</item>
+    </string-array>
+    <string-array name="record_temp_labels">
+        <item>不检查</item>
+        <item>40 °C</item>
+        <item>42 °C</item>
+        <item>43 °C（标准）</item>
+        <item>45 °C</item>
+        <item>47 °C</item>
+    </string-array>
+    <string-array name="record_temp_values">
+        <item>0</item>
+        <item>40</item>
+        <item>42</item>
+        <item>43</item>
+        <item>45</item>
+        <item>47</item>
+    </string-array>
+    <string-array name="record_free_labels">
+        <item>200 MB</item>
+        <item>500 MB（标准）</item>
+        <item>1 GB</item>
+        <item>2 GB</item>
+        <item>5 GB</item>
+    </string-array>
+    <string-array name="record_free_values">
+        <item>200</item>
+        <item>500</item>
+        <item>1000</item>
+        <item>2000</item>
+        <item>5000</item>
+    </string-array>
 </resources>
