@@ -92,6 +92,63 @@ jobs:
             masktest-out/eval/summary.json
           if-no-files-found: ignore
 
+  # The offline translator (app/src/main/cpp/mt, the same engine the app links) built for the host
+  # with the same llama.cpp and run on the real Hy-MT3 model: languages, stop token, KV reuse,
+  # cancel / timeout recovery, no prompt injection (tools/mttest).
+  mt-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      MT_FILE: Hy-MT3-1.8B-Q8_0.gguf
+      MT_SHA256: 03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build >/dev/null
+
+      - name: Cache llama.cpp (host)
+        uses: actions/cache@v4
+        with:
+          path: third_party/llama/host
+          key: llama-host-${{ runner.os }}-${{ hashFiles('.github/scripts/build-native-deps.sh') }}
+
+      - name: llama.cpp (host)
+        run: .github/scripts/build-native-deps.sh --llama-host
+
+      - name: Build the translator's host tool
+        run: |
+          cmake -S app/src/main/cpp/mt -B build-mt -G Ninja -DCMAKE_BUILD_TYPE=Release -DMT_HOST_TOOLS=ON \
+            -DLLAMA_ROOT="$PWD/third_party/llama/host"
+          cmake --build build-mt --target mt_cli -j"$(nproc)"
+
+      - name: Unit tests (prompt format, UTF-8, loop detection)
+        run: build-mt/mt_cli --unit
+
+      - name: Cache the model
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: hy-mt3-${{ env.MT_SHA256 }}
+
+      - name: Model
+        run: |
+          mkdir -p models
+          f="models/$MT_FILE"
+          if ! echo "$MT_SHA256  $f" | sha256sum -c --status 2>/dev/null; then
+            rm -f "$f"
+            curl -fL --retry 3 --retry-delay 5 -o "$f.part" "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/$MT_FILE"
+            mv "$f.part" "$f"
+            echo "$MT_SHA256  $f" | sha256sum -c
+          fi
+          ls -l models
+
+      - name: Translation tests on the real model
+        run: python3 tools/mttest/run.py build-mt/mt_cli "models/$MT_FILE" --threads "$(nproc)"
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -185,11 +242,22 @@ jobs:
             echo "::error title=Signing::A release must not be signed with the debug key"
             exit 1
           fi
-          echo "--- OCR models and native core"
+          echo "--- OCR models and native libraries"
           unzip -lv "$apk" | grep -E 'assets/ocr/|lib/arm64-v8a/' || true
-          for f in assets/ocr/det.mnn assets/ocr/rec.mnn assets/ocr/keys.txt lib/arm64-v8a/libocrcore.so; do
-            unzip -l "$apk" "$f" >/dev/null || { echo "::error title=OCR::$f missing from the APK"; exit 1; }
+          for f in assets/ocr/det.mnn assets/ocr/rec.mnn assets/ocr/keys.txt lib/arm64-v8a/libocrcore.so lib/arm64-v8a/libmtcore.so; do
+            unzip -l "$apk" "$f" >/dev/null || { echo "::error title=Native::$f missing from the APK"; exit 1; }
           done
+          echo "--- 16 KB pages (Android 15+ devices may use them)"
+          READELF=$(ls "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf 2>/dev/null | sort -V | tail -1)
+          for so in libocrcore.so libmtcore.so; do
+            unzip -p "$apk" "lib/arm64-v8a/$so" > "/tmp/$so"
+            aligns=$("$READELF" -lW "/tmp/$so" | awk '$1 == "LOAD" { print $NF }')
+            echo "$so LOAD alignments: $(echo $aligns)"
+            for a in $aligns; do
+              [ $((a)) -ge 16384 ] || { echo "::error title=16 KB::$so has a LOAD segment aligned to $a"; exit 1; }
+            done
+          done
+          "$BT/zipalign" -c -P 16 4 "$apk" || echo "::warning title=16 KB::zipalign -P 16 check did not pass (or is not supported by these build tools)"
           mkdir -p dist
           out="dist/Assistant-${{ steps.version.outputs.name }}.apk"
           out="${out//+/_}"
