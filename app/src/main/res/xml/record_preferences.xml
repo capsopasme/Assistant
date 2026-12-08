@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Values are read from / written to the recctl module (config.conf through its CLI), see RecordSettingsFragment. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="状态" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_status"
+            app:summary="读取中…"
+            app:title="recctl" />
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="false"
+            app:key="RECORD"
+            app:summary="下拉面板的「录音」磁贴也能开关"
+            app:title="录音" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_pause"
+            app:title="暂停" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_mark"
+            app:summary="在当前位置记一个书签，可附一句备注（写进同名 .jsonl）"
+            app:title="打标记" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_files"
+            app:title="最近的录音" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:key="cat_vad" app:title="人声检测（下次开始录音时生效）" app:iconSpaceReserved="false">
+        <ListPreference
+            app:entries="@array/record_vad_labels"
+            app:entryValues="@array/record_vad_values"
+            app:iconSpaceReserved="false"
+            app:key="VAD"
+            app:title="录什么" />
+        <ListPreference
+            app:entries="@array/record_sens_labels"
+            app:entryValues="@array/record_sens_values"
+            app:iconSpaceReserved="false"
+            app:key="rc_sensitivity"
+            app:title="灵敏度" />
+        <ListPreference
+            app:entries="@array/record_hangover_labels"
+            app:entryValues="@array/record_hangover_values"
+            app:iconSpaceReserved="false"
+            app:key="HANGOVER_MS"
+            app:title="停顿多久算说完一段" />
+        <ListPreference
+            app:entries="@array/record_preroll_labels"
+            app:entryValues="@array/record_preroll_values"
+            app:iconSpaceReserved="false"
+            app:key="PRE_ROLL_MS"
+            app:title="保留开口前的声音" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:key="cat_files" app:title="音质与文件（下次开始录音时生效）" app:iconSpaceReserved="false">
+        <ListPreference
+            app:entries="@array/record_preset_labels"
+            app:entryValues="@array/record_preset_values"
+            app:iconSpaceReserved="false"
+            app:key="PRESET"
+            app:title="麦克风输入" />
+        <ListPreference
+            app:entries="@array/record_bitrate_labels"
+            app:entryValues="@array/record_bitrate_values"
+            app:iconSpaceReserved="false"
+            app:key="BITRATE_KBPS"
+            app:title="码率（Opus）" />
+        <ListPreference
+            app:entries="@array/record_split_labels"
+            app:entryValues="@array/record_split_values"
+            app:iconSpaceReserved="false"
+            app:key="SPLIT_SILENCE_MIN"
+            app:title="长时间安静后另起新文件" />
+        <ListPreference
+            app:entries="@array/record_filemin_labels"
+            app:entryValues="@array/record_filemin_values"
+            app:iconSpaceReserved="false"
+            app:key="MAX_FILE_MIN"
+            app:title="单个文件最长" />
+        <ListPreference
+            app:entries="@array/record_retain_labels"
+            app:entryValues="@array/record_retain_values"
+            app:iconSpaceReserved="false"
+            app:key="RETAIN_DAYS"
+            app:title="自动删除旧录音" />
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="false"
+            app:key="NOMEDIA"
+            app:summary="在录音目录放 .nomedia，音乐播放器不会把录音当歌曲扫描进去"
+            app:title="不让播放器扫描" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:key="cat_guard" app:title="自动停止与保护（立即生效）" app:iconSpaceReserved="false">
+        <ListPreference
+            app:entries="@array/record_hours_labels"
+            app:entryValues="@array/record_hours_values"
+            app:iconSpaceReserved="false"
+            app:key="MAX_HOURS"
+            app:title="单次最长录音" />
+        <SeekBarPreference
+            android:max="50"
+            app:iconSpaceReserved="false"
+            app:key="MIN_BATTERY"
+            app:min="0"
+            app:showSeekBarValue="true"
+            app:title="电量低于（%）时停止，0 = 不检查"
+            app:updatesContinuously="false" />
+        <ListPreference
+            app:entries="@array/record_temp_labels"
+            app:entryValues="@array/record_temp_values"
+            app:iconSpaceReserved="false"
+            app:key="MAX_TEMP_C"
+            app:title="电池温度过高时暂停" />
+        <ListPreference
+            app:entries="@array/record_free_labels"
+            app:entryValues="@array/record_free_values"
+            app:iconSpaceReserved="false"
+            app:key="MIN_FREE_MB"
+            app:title="剩余空间低于时停止" />
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="false"
+            app:key="PAUSE_ON_MIC_BLOCK"
+            app:summary="「麦克风断流」开着时不开始录音；录音中打开断流则暂停，关闭后自动继续"
+            app:title="跟随麦克风断流" />
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="false"
+            app:key="AUTOSTART"
+            app:summary="开机并第一次解锁后自动开始录音"
+            app:title="开机自动录音" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="维护" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_probe"
+            app:summary="按当前设置打开麦克风 5 秒，报告采样率、电平和丢帧。第一次用或换了麦克风输入后先跑一次"
+            app:title="麦克风自检" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_config"
+            app:summary="查看和修改模块的每一项配置（含上面没有的高级项）"
+            app:title="全部配置" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_log"
+            app:title="查看日志" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="rc_restart"
+            app:summary="会结束正在进行的录音（文件会正常收尾）"
+            app:title="重启守护进程" />
+    </PreferenceCategory>
+</PreferenceScreen>

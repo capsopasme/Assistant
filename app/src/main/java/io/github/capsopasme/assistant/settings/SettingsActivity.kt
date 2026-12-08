@@ -37,6 +37,9 @@ import io.github.capsopasme.assistant.memory.MemoryStore
 import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.privacy.PrivacyLog
 import io.github.capsopasme.assistant.privacy.Shield
+import io.github.capsopasme.assistant.record.RecCtl
+import io.github.capsopasme.assistant.record.RecordSettingsActivity
+import io.github.capsopasme.assistant.record.RecordState
 import io.github.capsopasme.assistant.system.GestureSetup
 import io.github.capsopasme.assistant.util.AppScope
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +87,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("autostart") { openFirst(*AssistantSetup.autostartIntents(requireContext()).toTypedArray()) }
         click("open_panel") { startActivity(Intent(requireContext(), PanelActivity::class.java)) }
         click("charge") { startActivity(Intent(requireContext(), ChargeSettingsActivity::class.java)) }
+        click("record") { startActivity(Intent(requireContext(), RecordSettingsActivity::class.java)) }
         click("test_model") { testModel() }
         click("diagnostics") { showDiagnostics() }
         click("ocr_selftest") { runOcrSelfTest() }
@@ -330,6 +334,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             findPreference<Preference>("status_root")?.summary =
                 if (root) "✓ 已授权" else "✗ 未授权：在 KernelSU 管理器里给「助手」开启超级用户（KernelSU 不会弹窗询问）"
             if (root) refreshCharge()
+            if (root) refreshRecord()
             // opening the app is a moment to put back what the system may have reset
             // (voice_interaction_service cleared while the role stays: the press then does nothing)
             if (root && Prefs.get(ctx).keepAssistant && AssistantSetup.ensure(ctx.applicationContext, "打开助手")) {
@@ -365,6 +370,23 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 if (s.auto != "off") append(" · 自动旁路").append(if (s.auto == "screen") "（亮屏）" else "（插电）")
                 if (!s.supported) append("\n⚠ 模块需要升级到 v1.3.0")
             }
+        }
+    }
+
+    private suspend fun refreshRecord() {
+        val s = RecCtl.status()
+        findPreference<Preference>("record")?.summary = when {
+            s == null -> when (RecordState.problem) {
+                "录音模块已停用" -> "recctl 模块已停用"
+                "未安装录音模块" -> "没有安装 recctl 模块"
+                else -> "读取 recctl 状态失败"
+            }
+            s.recording -> "录音中 ${RecordState.clock(s.elapsedNow())} · 人声 ${RecordState.clock(s.speechS)}" +
+                if (s.sub == "silenced") "（输入被静音）" else ""
+            s.paused -> "已暂停（${RecordState.reasonText(s.reason)}）"
+            s.state == "starting" -> "正在开始…"
+            s.reason.isNotEmpty() && s.reason != "user" && s.reason != "quit" -> "未在录音（上次因${RecordState.reasonText(s.reason)}停止）"
+            else -> "未在录音" + if (s.autostart) " · 开机自动录音" else ""
         }
     }
 

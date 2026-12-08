@@ -7,11 +7,14 @@ import android.os.Build
 import android.os.Bundle
 import io.github.capsopasme.assistant.charge.BypassTileService
 import io.github.capsopasme.assistant.charge.ChargeSettingsActivity
+import io.github.capsopasme.assistant.record.RecordSettingsActivity
+import io.github.capsopasme.assistant.record.RecordTileService
 
 /**
  * Long-pressing one of the app's quick-settings tiles: the system looks for the single activity
  * that handles QS_TILE_PREFERENCES in the package, so this one routes by the tile that was pressed
- * (the bypass tile → charge settings, the privacy tiles → the settings screen). Never seen.
+ * (the bypass tile → charge settings, the record tile → recording settings, the privacy tiles →
+ * the settings screen). Never seen.
  */
 class TilePrefsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -21,8 +24,11 @@ class TilePrefsActivity : Activity() {
         } else {
             @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_COMPONENT_NAME)
         }
-        val target = if (tile?.className == BypassTileService::class.java.name) ChargeSettingsActivity::class.java
-        else SettingsActivity::class.java
+        val target = when (tile?.className) {
+            BypassTileService::class.java.name -> ChargeSettingsActivity::class.java
+            RecordTileService::class.java.name -> RecordSettingsActivity::class.java
+            else -> SettingsActivity::class.java
+        }
         runCatching { startActivity(Intent(this, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         finish()
     }

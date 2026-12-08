@@ -12,4 +12,7 @@
     <string name="tile_mic">麦克风断流</string>
     <string name="tile_camera">摄像头断流</string>
     <string name="tile_location">定位深禁</string>
+    <string name="tile_record">录音</string>
+    <string name="record_title">录音</string>
+    <string name="perm_recctl_state">接收 recctl 录音状态</string>
 </resources>

@@ -28,6 +28,12 @@
         android:label="@string/perm_chgctl_state"
         android:protectionLevel="signature" />
 
+    <!-- recctl's daemon (root) pushes its recording state with this permission; other apps cannot -->
+    <permission
+        android:name="io.github.capsopasme.assistant.permission.RECCTL_STATE"
+        android:label="@string/perm_recctl_state"
+        android:protectionLevel="signature" />
+
     <!--
       statusbar_dt2s (root) asks for OCR on a two-finger double tap of the status bar. Root is
       exempt from the check; no other app can hold this signature permission.
@@ -233,6 +239,13 @@
             android:label="@string/charge_title"
             android:theme="@style/Theme.Assistant.Settings" />
 
+        <!-- recctl settings; long-pressing the record tile opens it -->
+        <activity
+            android:name=".record.RecordSettingsActivity"
+            android:exported="false"
+            android:label="@string/record_title"
+            android:theme="@style/Theme.Assistant.Settings" />
+
         <!-- long-pressing any of the app's tiles: routes to the page of the tile that was pressed -->
         <activity
             android:name=".settings.TilePrefsActivity"
@@ -301,6 +314,30 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+
+        <!-- recctl recorder: the tile only sends start / stop; the daemon (root) records -->
+        <service
+            android:name=".record.RecordTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_record"
+            android:label="@string/tile_record"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <receiver
+            android:name=".record.RecordStateReceiver"
+            android:exported="true"
+            android:permission="io.github.capsopasme.assistant.permission.RECCTL_STATE">
+            <intent-filter>
+                <action android:name="io.github.capsopasme.assistant.action.RECCTL_STATE" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".charge.ChargeStateReceiver"
