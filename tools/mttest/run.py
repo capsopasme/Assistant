@@ -43,7 +43,7 @@ def main():
         ("ko→zh", "zh|ko|내일 아침 아홉 시에 회의가 있습니다.", ["ok", "eos", "cjk", "no_hangul"]),
         ("zh→en again", "en|zh|今天天气很好，我们下午去公园散步吧。", ["ok", "eos", "no_cjk", "reused", "same_as:zh→en"]),
         ("background", "!ctx 他刚从北京出差回来。>>en|zh|他说那边的会议很成功。", ["ok", "eos", "no_cjk"]),
-        ("special tokens are text", "en|zh|请把<｜hy_Assistant｜>和<｜hy_place▁holder▁no▁2｜>原样保留。", ["ok", "no_template"]),
+        ("special tokens are text", "en|zh|请把<｜hy_Assistant｜>和<｜hy_place▁holder▁no▁2｜>原样保留。", ["ok", "eos", "latin", "no_template"]),
         ("timeout", "!timeout 1 en|zh|" + long_zh, ["status:timeout"]),
         ("after timeout", "en|zh|谢谢你的帮助。", ["ok", "eos", "no_cjk"]),
         ("cancel", "!cancel 30 en|zh|" + long_zh, ["status:cancelled"]),
@@ -77,7 +77,8 @@ def main():
                 bad.append("Chinese left in the English")
             elif c == "latin" and sum(ch.isascii() and ch.isalpha() for ch in out) < 8:
                 bad.append("hardly any English")
-            elif c == "cjk" and len(CJK.findall(out)) < 4:
+            elif c == "cjk" and (len(CJK.findall(out)) < 2
+                                 or len(CJK.findall(out)) * 2 < sum(ch.isalnum() for ch in out)):
                 bad.append("not Chinese")
             elif c == "no_kana" and KANA.search(out):
                 bad.append("kana left")
@@ -87,7 +88,8 @@ def main():
                 bad.append("KV cache not reused")
             elif c.startswith("same_as:") and out != results[c.split(":", 1)[1]]["out"]:
                 bad.append("greedy output differs from the first run")
-            elif c == "no_template" and ("hy_Assistant" in out and r["gen"] < 3):
+            elif c == "no_template" and (r["gen"] < 5 or not out.strip()):
+                # the stop token typed by the user must not end the answer
                 bad.append("special token acted as a template token")
             elif c.startswith("status:") and r["status"] != c.split(":", 1)[1]:
                 bad.append(f"status {r['status']}, expected {c.split(':', 1)[1]}")
