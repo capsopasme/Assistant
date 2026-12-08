@@ -29,6 +29,10 @@ import kotlin.math.sqrt
  * recognizer process stays alive with its model loaded, so speaking doesn't wait for a reload.
  * [setResident] keeps it held for good (from the keep-alive service).
  *
+ * Live captions use a second, low-priority channel over the same bridge ([startCaption]): their
+ * audio comes from the root capture, and they give way to dictation, the panel's here and the
+ * keyboard's in Audio Input, resuming by themselves once it is over.
+ *
  * Main thread only; callbacks arrive on the main thread.
  */
 object VoiceInput {
@@ -48,12 +52,19 @@ object VoiceInput {
     private const val EVT_FINAL = 104
     private const val EVT_ERROR = 105
     private const val EVT_DONE = 106
+    private const val EVT_PREEMPT_ENDED = 108
     private const val KEY_PARTIAL = "partial"
     private const val KEY_IDLE_STOP_MS = "idle_stop_ms"
     private const val KEY_AUTO_STOPPED = "auto_stopped"
     private const val KEY_PCM16 = "pcm16"
     private const val KEY_TEXT = "text"
     private const val KEY_MESSAGE = "message"
+    private const val KEY_LOW_PRIORITY = "low_priority"
+    private const val KEY_MAX_SEGMENT_MS = "max_segment_ms"
+    private const val KEY_LANG = "lang"
+    private const val KEY_EVENT = "event"
+    private const val KEY_REASON = "reason"
+    private const val REASON_PREEMPTED = "preempted"
 
     private const val SAMPLE_RATE = 16000
     private const val CHUNK = SAMPLE_RATE / 10 // 100 ms
@@ -68,6 +79,20 @@ object VoiceInput {
         fun onFinal(text: String) {}
         /** @param autoStopped nobody spoke for a while */
         fun onDone(autoStopped: Boolean) {}
+        fun onError(message: String) {}
+    }
+
+    /** the live captions' channel ([startCaption]) */
+    interface CaptionListener {
+        fun onListening() {}
+        fun onPartial(text: String) {}
+        /** [lang] / [event]: what SenseVoice detected, "" if the recognizer doesn't tell */
+        fun onFinal(text: String, lang: String, event: String) {}
+        /** dictation (the panel's or the keyboard's) took over: stop feeding audio for now */
+        fun onPaused() {}
+        /** that dictation is over: start the caption session again */
+        fun onResumable() {}
+        /** the session ended for another reason */
         fun onError(message: String) {}
     }
 
@@ -97,6 +122,12 @@ object VoiceInput {
     private var nextId = 1
     private var recorder: Recorder? = null
 
+    private var captionListener: CaptionListener? = null
+    private var captionId = 0
+    /** the captions gave way to the panel's dictation / to the keyboard's */
+    private var captionWaitsForPanel = false
+    private var captionWaitsForKeyboard = false
+
     private val incoming = Messenger(Handler(Looper.getMainLooper()) { msg -> handleEvent(msg); true })
 
     private val connection = object : ServiceConnection {
@@ -109,6 +140,7 @@ object VoiceInput {
             service = null
             pending.clear()
             if (sessionId != 0) failSession("语音识别服务断开了")
+            if (captionId != 0) failCaption("语音识别服务断开了")
             // the system rebinds by itself while the binding exists
         }
 
@@ -172,6 +204,7 @@ object VoiceInput {
     private fun unbindNow() {
         if (!bound) return
         if (sessionId != 0) cancel()
+        if (captionId != 0) failCaption("语音识别服务断开了")
         runCatching { appContext?.unbindService(connection) }
         bound = false
         service = null
@@ -192,6 +225,7 @@ object VoiceInput {
             listener.onError("连不上离线语音输入")
             return false
         }
+        pauseCaptionForPanel()
         this.listener = listener
         val id = nextId++.also { if (nextId == 0) nextId = 1 }
         sessionId = id
@@ -229,6 +263,7 @@ object VoiceInput {
         enqueue(Message.obtain(null, MSG_CANCEL, id, 0).apply { data = Bundle() })
         sessionId = 0
         listener = null
+        panelDictationEnded()
     }
 
     private fun failSession(message: String) {
@@ -238,6 +273,7 @@ object VoiceInput {
         if (sessionId != 0) enqueue(Message.obtain(null, MSG_CANCEL, sessionId, 0).apply { data = Bundle() })
         sessionId = 0
         listener = null
+        panelDictationEnded()
         l?.onError(message)
     }
 
@@ -261,6 +297,14 @@ object VoiceInput {
     }
 
     private fun handleEvent(msg: Message) {
+        if (msg.what == EVT_PREEMPT_ENDED) {
+            onKeyboardDone()
+            return
+        }
+        if (msg.arg1 != 0 && msg.arg1 == captionId) {
+            handleCaptionEvent(msg)
+            return
+        }
         if (msg.arg1 == 0 || msg.arg1 != sessionId) return
         val l = listener ?: return
         val d = msg.data
@@ -275,6 +319,7 @@ object VoiceInput {
                 sessionId = 0
                 listener = null
                 val m = d.getString(KEY_MESSAGE).orEmpty()
+                panelDictationEnded()
                 l.onError(if (m == "not allowed") "离线语音输入拒绝了请求" else m.ifBlank { "识别出错" })
             }
             EVT_DONE -> {
@@ -282,10 +327,139 @@ object VoiceInput {
                 recorder = null
                 sessionId = 0
                 listener = null
+                panelDictationEnded()
                 l.onDone(d.getBoolean(KEY_AUTO_STOPPED, false))
             }
         }
     }
+
+    // --- live captions ----------------------------------------------------------------------------
+
+    val captionActive get() = captionListener != null
+
+    /**
+     * Starts (or resumes) the caption session: low priority, no idle stop, sentences cut after
+     * [maxSegmentMs]. Audio goes in with [sendCaptionAudio]. While the panel dictates it only
+     * waits ([CaptionListener.onPaused] now, [CaptionListener.onResumable] later). Holds the
+     * binding until [stopCaption].
+     */
+    fun startCaption(context: Context, l: CaptionListener, maxSegmentMs: Int): Boolean {
+        appContext = context.applicationContext
+        if (captionListener == null) retain(context)
+        captionListener = l
+        if (!bound) {
+            stopCaption()
+            l.onError("连不上离线语音输入")
+            return false
+        }
+        if (captionId != 0) enqueue(Message.obtain(null, MSG_CANCEL, captionId, 0).apply { data = Bundle() })
+        captionId = 0
+        main.removeCallbacks(resumeCaption)
+        if (sessionId != 0) {
+            captionWaitsForPanel = true
+            l.onPaused()
+            return true
+        }
+        captionWaitsForPanel = false
+        captionWaitsForKeyboard = false
+        val id = nextId++.also { if (nextId == 0) nextId = 1 }
+        captionId = id
+        enqueue(Message.obtain(null, MSG_START, id, 0).apply {
+            data = Bundle().apply {
+                putBoolean(KEY_PARTIAL, true)
+                putInt(KEY_IDLE_STOP_MS, 0)
+                putBoolean(KEY_LOW_PRIORITY, true)
+                putInt(KEY_MAX_SEGMENT_MS, maxSegmentMs)
+            }
+        })
+        return true
+    }
+
+    /** 16 kHz mono PCM from the capture; dropped while the session isn't running */
+    fun sendCaptionAudio(pcm: ShortArray) {
+        val id = captionId
+        if (id == 0) return
+        if (service == null && pending.size >= MAX_PENDING) return
+        enqueue(Message.obtain(null, MSG_AUDIO, id, 0).apply { data = Bundle().apply { putShortArray(KEY_PCM16, pcm) } })
+    }
+
+    /** captions off: ends the session and lets the binding go */
+    fun stopCaption() {
+        main.removeCallbacks(resumeCaption)
+        if (captionId != 0) enqueue(Message.obtain(null, MSG_CANCEL, captionId, 0).apply { data = Bundle() })
+        captionId = 0
+        captionWaitsForPanel = false
+        captionWaitsForKeyboard = false
+        if (captionListener != null) {
+            captionListener = null
+            release(5_000)
+        }
+    }
+
+    private fun handleCaptionEvent(msg: Message) {
+        val l = captionListener ?: return
+        val d = msg.data
+        when (msg.what) {
+            EVT_READY -> l.onListening()
+            EVT_PARTIAL -> l.onPartial(d.getString(KEY_TEXT).orEmpty())
+            EVT_FINAL -> l.onFinal(d.getString(KEY_TEXT).orEmpty(), d.getString(KEY_LANG).orEmpty(), d.getString(KEY_EVENT).orEmpty())
+            EVT_ERROR -> {
+                captionId = 0
+                if (d.getString(KEY_REASON) == REASON_PREEMPTED) {
+                    // the keyboard is dictating: Audio Input tells us (EVT_PREEMPT_ENDED) when it's done
+                    captionWaitsForKeyboard = true
+                    l.onPaused()
+                } else {
+                    val m = d.getString(KEY_MESSAGE).orEmpty()
+                    l.onError(if (m == "not allowed") "离线语音输入拒绝了请求" else m.ifBlank { "识别出错" })
+                }
+            }
+            EVT_DONE -> {
+                captionId = 0
+                l.onError("字幕识别结束了")
+            }
+        }
+    }
+
+    private fun failCaption(message: String) {
+        captionId = 0
+        captionListener?.onError(message)
+    }
+
+    /** the panel starts dictating: the caption session makes room (the bridge serves one at a time) */
+    private fun pauseCaptionForPanel() {
+        main.removeCallbacks(resumeCaption)
+        val l = captionListener ?: return
+        if (captionId != 0) {
+            enqueue(Message.obtain(null, MSG_CANCEL, captionId, 0).apply { data = Bundle() })
+            captionId = 0
+        }
+        if (!captionWaitsForPanel) {
+            captionWaitsForPanel = true
+            l.onPaused()
+        }
+    }
+
+    private fun panelDictationEnded() {
+        if (!captionWaitsForPanel) return
+        main.removeCallbacks(resumeCaption)
+        main.postDelayed(resumeCaption, CAPTION_RESUME_DELAY_MS)
+    }
+
+    private val resumeCaption = Runnable {
+        if (sessionId != 0 || !captionWaitsForPanel) return@Runnable
+        captionWaitsForPanel = false
+        if (!captionWaitsForKeyboard) captionListener?.onResumable()
+    }
+
+    private fun onKeyboardDone() {
+        if (!captionWaitsForKeyboard) return
+        captionWaitsForKeyboard = false
+        if (captionId == 0 && !captionWaitsForPanel) captionListener?.onResumable()
+    }
+
+    /** the panel often listens again right away (a follow-up question): don't restart in between */
+    private const val CAPTION_RESUME_DELAY_MS = 1_500L
 
     /** Microphone capture on its own thread; chunks are handed to the main thread in order. */
     private class Recorder(private val id: Int) {

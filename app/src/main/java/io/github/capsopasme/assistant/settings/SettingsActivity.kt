@@ -39,6 +39,11 @@ import io.github.capsopasme.assistant.privacy.PrivacyLog
 import io.github.capsopasme.assistant.privacy.Shield
 import io.github.capsopasme.assistant.record.RecCtl
 import io.github.capsopasme.assistant.record.RecordSettingsActivity
+import io.github.capsopasme.assistant.caption.CaptionController
+import io.github.capsopasme.assistant.caption.CaptionSettingsActivity
+import io.github.capsopasme.assistant.translate.MtModels
+import io.github.capsopasme.assistant.translate.TranslateEngine
+import io.github.capsopasme.assistant.translate.TranslateSettingsActivity
 import io.github.capsopasme.assistant.record.RecordState
 import io.github.capsopasme.assistant.system.GestureSetup
 import io.github.capsopasme.assistant.util.AppScope
@@ -88,6 +93,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("open_panel") { startActivity(Intent(requireContext(), PanelActivity::class.java)) }
         click("charge") { startActivity(Intent(requireContext(), ChargeSettingsActivity::class.java)) }
         click("record") { startActivity(Intent(requireContext(), RecordSettingsActivity::class.java)) }
+        click("translate") { startActivity(Intent(requireContext(), TranslateSettingsActivity::class.java)) }
+        click("caption") { startActivity(Intent(requireContext(), CaptionSettingsActivity::class.java)) }
         click("test_model") { testModel() }
         click("diagnostics") { showDiagnostics() }
         click("ocr_selftest") { runOcrSelfTest() }
@@ -144,6 +151,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         KeepAliveService.sync(requireContext())
         refreshStatus()
         refreshPrivacy()
+        refreshTranslate()
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {
             updateMemorySummary(withContext(Dispatchers.IO) { runCatching { MemoryStore.get(ctx).count() }.getOrDefault(0) })
@@ -371,6 +379,18 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 if (!s.supported) append("\n⚠ 模块需要升级到 v1.3.0")
             }
         }
+    }
+
+    private fun refreshTranslate() {
+        val ctx = requireContext()
+        findPreference<Preference>("translate")?.summary = when {
+            TranslateEngine.disabled(ctx) -> "翻译进程多次崩溃，已暂停（点进去重新启用）"
+            MtModels.usable(ctx) != null -> "模型已就绪 · ${MtModels.selected(ctx).label}"
+            else -> "还没有模型：点进去下载或导入（约 1.3–1.9 GB）"
+        }
+        findPreference<Preference>("caption")?.summary =
+            if (CaptionController.on) "字幕：" + CaptionController.describe(ctx)
+            else "给手机正在播放的声音实时加中英字幕（需要 root、离线语音输入）"
     }
 
     private suspend fun refreshRecord() {

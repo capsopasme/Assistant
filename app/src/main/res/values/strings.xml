@@ -15,4 +15,7 @@
     <string name="tile_record">录音</string>
     <string name="record_title">录音</string>
     <string name="perm_recctl_state">接收 recctl 录音状态</string>
+    <string name="translate_title">本地翻译</string>
+    <string name="caption_title">双语字幕</string>
+    <string name="tile_caption">双语字幕</string>
 </resources>

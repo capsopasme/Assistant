@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Live bilingual captions, see CaptionSettingsFragment. Keys and defaults match util/Prefs.kt. -->
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="字幕" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="caption_toggle"
+            app:title="打开双语字幕" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="caption_requirements"
+            app:selectable="false"
+            app:summary="识别用「离线语音输入」（SenseVoice），翻译用「本地翻译」的模型，都在手机上完成。抓取声音需要 root，字幕显示在其他应用上层。也可以用控制中心的「双语字幕」磁贴，或对助手说「打开双语字幕」。键盘或助手听写时字幕自动暂停，结束后恢复。"
+            app:title="说明" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="声音来源" app:iconSpaceReserved="false">
+        <ListPreference
+            app:defaultValue="system"
+            app:entries="@array/caption_source_labels"
+            app:entryValues="@array/caption_source_values"
+            app:iconSpaceReserved="false"
+            app:key="caption_source"
+            app:title="给什么声音做字幕"
+            app:useSimpleSummaryProvider="true" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="caption_probe"
+            app:summary="先播放一段视频，再点这里：录 5 秒，看能不能听到手机正在播放的声音"
+            app:title="检测系统声音抓取" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="显示" app:iconSpaceReserved="false">
+        <ListPreference
+            app:defaultValue="zh"
+            app:entries="@array/caption_target_labels"
+            app:entryValues="@array/caption_target_values"
+            app:iconSpaceReserved="false"
+            app:key="caption_target"
+            app:title="翻译成"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="both"
+            app:entries="@array/caption_show_labels"
+            app:entryValues="@array/caption_show_values"
+            app:iconSpaceReserved="false"
+            app:key="caption_show"
+            app:title="显示内容"
+            app:useSimpleSummaryProvider="true" />
+        <ListPreference
+            app:defaultValue="15"
+            app:entries="@array/caption_size_labels"
+            app:entryValues="@array/caption_size_values"
+            app:iconSpaceReserved="false"
+            app:key="caption_text_sp"
+            app:title="字号"
+            app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="caption_context"
+            app:summary="把前几句一起交给翻译模型，指代和术语更连贯；每句稍慢一些"
+            app:title="结合上文翻译" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="省电保护" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="caption_heat_guard"
+            app:summary="电池达到 42°C 时暂停翻译（只显示原文），降到 39°C 恢复"
+            app:title="发热时暂停翻译" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="caption_battery_guard"
+            app:summary="未充电且电量不到 15% 时暂停翻译，到 20% 或插上电恢复"
+            app:title="电量低时暂停翻译" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="翻译模型" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="caption_translate"
+            app:title="本地翻译设置" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -13,7 +13,7 @@ val appVersionCode: Int = providers.gradleProperty("appVersionCode").getOrElse("
 // Without it, release builds are signed with the debug key so that local builds stay installable.
 val signKeyFile: String? = System.getenv("SIGN_KEY_FILE")?.takeIf { it.isNotBlank() }
 
-// Native dependencies (MNN, zxing-cpp), prepared by .github/scripts/build-native-deps.sh
+// Native dependencies (MNN, zxing-cpp, llama.cpp), prepared by .github/scripts/build-native-deps.sh
 val nativeDeps = rootProject.layout.projectDirectory.dir("third_party").asFile
 
 android {
@@ -34,6 +34,7 @@ android {
                     "-DANDROID_STL=c++_static",
                     "-DMNN_ROOT=${File(nativeDeps, "mnn/android-arm64-v8a").absolutePath}",
                     "-DZXING_SRC=${File(nativeDeps, "zxing-cpp").absolutePath}",
+                    "-DLLAMA_ROOT=${File(nativeDeps, "llama/android-arm64-v8a").absolutePath}",
                 )
                 cppFlags += listOf("-ffunction-sections", "-fdata-sections")
             }
@@ -41,7 +42,7 @@ android {
     }
 
     // the NDK the native dependencies were built with (CI passes its path)
-    // the NDK MNN is built with too (.github/scripts/build-native-deps.sh reads this line)
+    // the NDK MNN and llama.cpp are built with too (.github/scripts/build-native-deps.sh reads this line)
     ndkVersion = "28.2.13676358"
 
     externalNativeBuild {

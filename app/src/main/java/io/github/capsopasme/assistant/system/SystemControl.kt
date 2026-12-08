@@ -16,12 +16,15 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import io.github.capsopasme.assistant.action.ActionResult
+import io.github.capsopasme.assistant.caption.CaptionController
 import io.github.capsopasme.assistant.action.MediaCommand
 import io.github.capsopasme.assistant.action.SwitchTarget
 import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.privacy.Shield
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.exp
 import kotlin.math.ln
@@ -56,6 +59,7 @@ class SystemControl(private val context: Context) {
         SwitchTarget.VPN -> MineVpn.isOn()
         SwitchTarget.MICROPHONE -> !PrivacyGuard.wanted(context, Shield.MIC)
         SwitchTarget.CAMERA -> !PrivacyGuard.wanted(context, Shield.CAMERA)
+        SwitchTarget.CAPTION -> CaptionController.on
     }
 
     private fun locked() = context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
@@ -70,6 +74,17 @@ class SystemControl(private val context: Context) {
         return ActionResult(r.ok, r.message)
     }
 
+    /** captions: on / off / toggle; the controller checks what they need */
+    private suspend fun setCaptions(wanted: Boolean?): ActionResult {
+        val on = wanted ?: !CaptionController.on
+        if (on == CaptionController.on) return ActionResult(true, if (on) "双语字幕已经开着" else "双语字幕本来就是关的")
+        return if (on) CaptionController.start(context)
+        else withContext(Dispatchers.Main) {
+            CaptionController.stop(context, "")
+            ActionResult(true, "已关闭双语字幕")
+        }
+    }
+
     private suspend fun rootGet(cmd: String): String? {
         val r = RootShell.run(cmd, 4_000)
         return if (r.ok) r.out.trim().lines().lastOrNull()?.trim() else null
@@ -78,6 +93,7 @@ class SystemControl(private val context: Context) {
     suspend fun setSwitch(target: SwitchTarget, wanted: Boolean?): ActionResult {
         if (target == SwitchTarget.MICROPHONE) return setShield(Shield.MIC, target, wanted)
         if (target == SwitchTarget.CAMERA) return setShield(Shield.CAMERA, target, wanted)
+        if (target == SwitchTarget.CAPTION) return setCaptions(wanted)
         if (target == SwitchTarget.FLASHLIGHT) {
             // the torch is driven by the camera HAL, which is stopped while the cameras are cut off
             if (PrivacyGuard.wanted(context, Shield.CAMERA) && wanted != false) {
@@ -133,7 +149,8 @@ class SystemControl(private val context: Context) {
             SwitchTarget.LOCATION -> "cmd location set-location-enabled $on"
             SwitchTarget.AUTO_ROTATE -> "settings put system accelerometer_rotation ${if (on) 1 else 0}"
             SwitchTarget.NFC -> "svc nfc $en"
-            SwitchTarget.FLASHLIGHT, SwitchTarget.VPN, SwitchTarget.MICROPHONE, SwitchTarget.CAMERA -> error("not a root switch")
+            SwitchTarget.FLASHLIGHT, SwitchTarget.VPN, SwitchTarget.MICROPHONE, SwitchTarget.CAMERA,
+            SwitchTarget.CAPTION -> error("not a root switch")
         }
     }
 
@@ -165,7 +182,7 @@ class SystemControl(private val context: Context) {
             SwitchTarget.DND -> Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)
             SwitchTarget.FLASHLIGHT -> return ActionResult(false, "无法控制手电筒")
             SwitchTarget.VPN -> return ActionResult(false, "需要 root 权限才能控制 MineReality")
-            SwitchTarget.MICROPHONE, SwitchTarget.CAMERA -> return ActionResult(false, "需要 root 权限")
+            SwitchTarget.MICROPHONE, SwitchTarget.CAMERA, SwitchTarget.CAPTION -> return ActionResult(false, "需要 root 权限")
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val opened = runCatching { context.startActivity(page) }.isSuccess
         return ActionResult(false, "没有 root 权限，无法直接${word}${t.label}" + if (opened) "，已打开设置页" else "", leftApp = opened)
