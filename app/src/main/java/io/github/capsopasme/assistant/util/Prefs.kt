@@ -116,6 +116,11 @@ class Prefs(context: Context) {
     val captionContext get() = sp.getBoolean(KEY_CAPTION_CONTEXT, false)
     /** show what is being said while it is said (partial results); off saves recognizer work */
     val captionPartial get() = sp.getBoolean(KEY_CAPTION_PARTIAL, true)
+
+    /** keep the conversations with the model (chat history) */
+    val chatHistory get() = sp.getBoolean(KEY_CHAT_HISTORY, true)
+    /** how many conversations the chat history keeps */
+    val chatKeep: Int get() = sp.getString(KEY_CHAT_KEEP, null)?.toIntOrNull()?.coerceIn(10, 1000) ?: 100
     val captionTextSp: Int get() = sp.getString(KEY_CAPTION_TEXT_SP, null)?.toIntOrNull()?.coerceIn(10, 32) ?: 15
     /** where the user dragged the caption bar: fraction of the screen height (top of the bar) */
     var captionY: Float
@@ -175,6 +180,8 @@ class Prefs(context: Context) {
         const val KEY_CAPTION_SHOW = "caption_show"
         const val KEY_CAPTION_CONTEXT = "caption_context"
         const val KEY_CAPTION_PARTIAL = "caption_partial"
+        const val KEY_CHAT_HISTORY = "chat_history"
+        const val KEY_CHAT_KEEP = "chat_keep"
         const val KEY_CAPTION_TEXT_SP = "caption_text_sp"
         const val KEY_CAPTION_Y = "caption_y"
         const val KEY_CAPTION_HEAT_GUARD = "caption_heat_guard"

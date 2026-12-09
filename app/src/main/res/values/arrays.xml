@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string-array name="chat_keep_labels">
+        <item>最近 30 段</item>
+        <item>最近 100 段</item>
+        <item>最近 300 段</item>
+    </string-array>
+    <string-array name="chat_keep_values">
+        <item>30</item>
+        <item>100</item>
+        <item>300</item>
+    </string-array>
     <string-array name="provider_labels">
         <item>DeepSeek</item>
         <item>智谱 GLM</item>

@@ -36,6 +36,30 @@
                 android:textColor="?attr/colorOnSurfaceVariant" />
 
             <ImageButton
+                android:id="@+id/newChat"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="新对话"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_add"
+                android:visibility="gone"
+                app:tint="?attr/colorOnSurfaceVariant" />
+
+            <ImageButton
+                android:id="@+id/history"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="对话历史"
+                android:padding="9dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_history"
+                android:visibility="gone"
+                app:tint="?attr/colorOnSurfaceVariant" />
+
+            <ImageButton
                 android:id="@+id/settings"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
@@ -57,6 +81,23 @@
 
             <LinearLayout
                 android:id="@+id/messages"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="4dp" />
+        </ScrollView>
+
+        <!-- the stored conversations, shown instead of the chat (see PanelController.openHistory) -->
+        <ScrollView
+            android:id="@+id/historyScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fadeScrollbars="true"
+            android:overScrollMode="ifContentScrolls"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/historyList"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
@@ -94,6 +135,7 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/inputRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"

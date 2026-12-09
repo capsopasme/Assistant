@@ -34,6 +34,8 @@ import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.util.SecretDataStore
 import io.github.capsopasme.assistant.voice.VoiceInput
 import io.github.capsopasme.assistant.memory.MemoryStore
+import io.github.capsopasme.assistant.chat.ChatHistoryActivity
+import io.github.capsopasme.assistant.chat.ChatHistoryStore
 import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.privacy.PrivacyLog
 import io.github.capsopasme.assistant.privacy.Shield
@@ -101,6 +103,14 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("ocr_bench") { runOcrBench() }
         click("shot_report_share") { shareShotReport() }
         click("memory") { showMemory() }
+        click("chat_history_manage") { startActivity(Intent(requireContext(), ChatHistoryActivity::class.java)) }
+        findPreference<Preference>(Prefs.KEY_CHAT_KEEP)?.setOnPreferenceChangeListener { _, value ->
+            // fewer kept: the oldest go now, not with the next conversation
+            val keep = (value as? String)?.toIntOrNull()
+            val ctx = requireContext().applicationContext
+            if (keep != null) AppScope.launch(Dispatchers.IO) { runCatching { ChatHistoryStore.get(ctx).prune(keep) } }
+            true
+        }
         click("privacy_status") { refreshPrivacy() }
         click("privacy_log") { showPrivacyLog() }
         findPreference<Preference>(Prefs.KEY_GESTURE_SHOT)?.setOnPreferenceChangeListener { _, _ ->
@@ -155,6 +165,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {
             updateMemorySummary(withContext(Dispatchers.IO) { runCatching { MemoryStore.get(ctx).count() }.getOrDefault(0) })
+            val chats = withContext(Dispatchers.IO) { runCatching { ChatHistoryStore.get(ctx).count() }.getOrDefault(0) }
+            findPreference<Preference>("chat_history_manage")?.summary = if (chats == 0) "还没有记录" else "$chats 段对话 · 搜索、复制、删除"
         }
     }
 

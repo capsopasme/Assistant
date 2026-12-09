@@ -267,6 +267,13 @@
             android:label="@string/translate_title"
             android:theme="@style/Theme.Assistant.Settings" />
 
+        <!-- the stored conversations with the model (settings → 对话历史) -->
+        <activity
+            android:name=".chat.ChatHistoryActivity"
+            android:exported="false"
+            android:label="对话历史"
+            android:theme="@style/Theme.Assistant.Settings" />
+
         <!-- caption settings; long-pressing the caption tile opens it -->
         <activity
             android:name=".caption.CaptionSettingsActivity"
