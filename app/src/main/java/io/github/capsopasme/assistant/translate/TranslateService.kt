@@ -29,26 +29,13 @@ import java.util.concurrent.atomic.AtomicInteger
  * threads needs them all at the same priority. Binder threads only wait for their task, and
  * [ITranslateService.cancel] / [ITranslateService.release] never wait at all. The main thread
  * never blocks either (unbinding only signals the worker). Nothing is written to storage here.
+ *
+ * The worker and the engine belong to the process, not to the service instance: a bound-only
+ * service gets a new instance for a bind that comes after the last unbind, possibly while the old
+ * instance's release is still running; with one worker per process the new load simply waits
+ * for it, instead of two engines (and two sets of compute threads) existing at once.
  */
 class TranslateService : Service() {
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread({
-            // a new thread inherits its creator's priority: a binder thread's, which is the caller's
-            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
-            r.run()
-        }, "mt-worker")
-    }
-
-    // worker thread only
-    private var handle = 0L
-    private var loadedKey: String? = null
-
-    // the engine being loaded or loaded, for cancel / abort from other threads; cleared (under
-    // life) before the engine is destroyed, so nobody touches a destroyed engine
-    private val life = Any()
-    private var live = 0L  // guarded by life
-    @Volatile private var cancelledId = 0L
-
     private val binder = object : ITranslateService.Stub() {
         override fun load(path: String, threads: Int, nCtx: Int): String? =
             onWorker("翻译进程正在退出") { loadOnWorker(path, threads, nCtx) }
@@ -171,13 +158,30 @@ class TranslateService : Service() {
     }
 
     override fun onDestroy() {
-        releaseSoon()
-        worker.shutdown()  // the thread ends after the release
+        releaseSoon()  // the worker stays: it is the process's, and the process exits soon
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "TranslateService"
+
+        private val worker: ExecutorService = Executors.newSingleThreadExecutor { r ->
+            Thread({
+                // a new thread inherits its creator's priority: a binder thread's, which is the caller's
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+                r.run()
+            }, "mt-worker")
+        }
+
+        // worker thread only
+        private var handle = 0L
+        private var loadedKey: String? = null
+
+        // the engine being loaded or loaded, for cancel / abort from other threads; cleared (under
+        // life) before the engine is destroyed, so nobody touches a destroyed engine
+        private val life = Any()
+        private var live = 0L  // guarded by life
+        @Volatile private var cancelledId = 0L
 
         // Per process, not per instance: a bound-only service gets a new instance for every bind
         // after the last unbind, and the old instance's exit must not kill the new one's process.

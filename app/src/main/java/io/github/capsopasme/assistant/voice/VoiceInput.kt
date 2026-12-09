@@ -207,7 +207,8 @@ object VoiceInput {
     private fun unbindNow() {
         if (!bound) return
         if (sessionId != 0) cancel()
-        if (captionId != 0) failCaption("语音识别服务断开了")
+        // as in onServiceDisconnected: a "keyboard done" can't come any more
+        if (captionId != 0 || captionWaitsForKeyboard) failCaption("语音识别服务断开了")
         runCatching { appContext?.unbindService(connection) }
         bound = false
         service = null

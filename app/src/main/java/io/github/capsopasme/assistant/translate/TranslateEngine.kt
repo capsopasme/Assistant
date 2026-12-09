@@ -22,12 +22,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,6 +50,11 @@ import kotlin.coroutines.resume
  * next request. Repeated native crashes of the process switch translation off until the user
  * turns it on again (settings). The model stays loaded while captions run, and for
  * [Prefs.mtKeepMs] after the last keyboard request; then the process exits.
+ *
+ * The connection (bind, load, release, unbind) changes under [connMutex] only, one change at a
+ * time: coroutines on the single worker still interleave at every suspension, and a preload
+ * binding while a request binds too would otherwise unbind each other. Translation calls run
+ * outside it.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 object TranslateEngine {
@@ -98,8 +106,10 @@ object TranslateEngine {
     /** blocking binder calls run here, outside the worker, so a hung call can be abandoned */
     private val calls = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** serializes every change of the connection: [ensureLoaded], [releaseNow] */
+    private val connMutex = Mutex()
     @Volatile private var service: ITranslateService? = null
-    private var connection: ServiceConnection? = null
+    @Volatile private var connection: ServiceConnection? = null
     @Volatile private var loadedKey: String? = null
     @Volatile private var servicePid = 0
     @Volatile private var killing = false
@@ -223,8 +233,7 @@ object TranslateEngine {
         val ctx = context.applicationContext
         scope.launch {
             releaseJob?.cancel()
-            runCatching { service?.release() }
-            withContext(Dispatchers.Main) { unbind(ctx) }
+            releaseNow(ctx, force = true)
         }
     }
 
@@ -325,27 +334,29 @@ object TranslateEngine {
         throw IllegalStateException("翻译进程意外退出，请重试", e)
     }
 
+    /**
+     * Kills the process the hanging call went to. Runs inside or outside [connMutex] (a load or a
+     * translation hangs), so it only touches the connection it found: a newer one stays.
+     */
     private suspend fun killProcess() {
         val pid = servicePid
+        val conn = connection
         killing = true
         if (pid > 0 && pid != Process.myPid()) Process.killProcess(pid)
         lastExit = stamp(System.currentTimeMillis()) + " 原生调用卡住，已由看门狗结束"
         // unbind too: a binding with BIND_AUTO_CREATE would have the system start an empty process
         // again at once; the next request binds anew
-        app?.let { ctx -> withContext(Dispatchers.Main) { unbind(ctx) } }
-        service = null
-        loadedKey = null
-        loaded = false
+        app?.let { ctx -> withContext(NonCancellable + Dispatchers.Main) { unbind(ctx, conn) } }
     }
 
     // --- process ---------------------------------------------------------------------------------
 
-    private suspend fun ensureLoaded(ctx: Context, threadsOverride: Int): ITranslateService {
+    private suspend fun ensureLoaded(ctx: Context, threadsOverride: Int): ITranslateService = connMutex.withLock {
         val f = MtModels.usable(ctx) ?: throw NoModel()
         val s = bind(ctx)
         val threads = if (threadsOverride > 0) threadsOverride else Prefs.get(ctx).mtThreads
         val key = "${f.path}/${f.lastModified()}/$threads"
-        if (loadedKey == key) return s
+        if (loadedKey == key) return@withLock s
         val t0 = SystemClock.elapsedRealtime()
         val err = guarded(LOAD_TIMEOUT_MS) { s.load(f.path, threads, N_CTX) }
             ?: throw IllegalStateException("模型加载超时，已重启翻译进程")
@@ -354,17 +365,22 @@ object TranslateEngine {
         loadedKey = key
         loaded = true
         Log.i(TAG, "model ready in $lastLoadMs ms")
-        return s
+        s
     }
 
+    /** under [connMutex] */
     private suspend fun bind(ctx: Context): ITranslateService {
         service?.let { if (it.asBinder().isBinderAlive) return it }
-        withContext(Dispatchers.Main) { unbind(ctx) }
-        return try {
-            withTimeout(BIND_TIMEOUT_MS) { bindWait(ctx) }
+        withContext(NonCancellable + Dispatchers.Main) { unbind(ctx, connection) }
+        try {
+            return withTimeout(BIND_TIMEOUT_MS) { bindWait(ctx) }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            withContext(Dispatchers.Main) { unbind(ctx) }
+            withContext(NonCancellable + Dispatchers.Main) { unbind(ctx, connection) }
             throw IllegalStateException("翻译进程启动超时")
+        } catch (e: CancellationException) {
+            // given up while binding: the half-made binding goes too
+            withContext(NonCancellable + Dispatchers.Main) { unbind(ctx, connection) }
+            throw e
         }
     }
 
@@ -375,6 +391,8 @@ object TranslateEngine {
                 private var pid = 0
 
                 override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                    // a binding given up meanwhile (it was unbound, a newer one replaced it)
+                    if (connection !== this) return
                     val s = ITranslateService.Stub.asInterface(binder)
                     val p = runCatching { s.pid() }.getOrDefault(0)
                     current = binder
@@ -389,11 +407,17 @@ object TranslateEngine {
                 override fun onServiceDisconnected(name: ComponentName?) = onDied(ctx, current, pid)
             }
             connection = conn
-            val ok = ctx.bindService(
-                Intent(ctx, TranslateService::class.java), conn,
-                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
-            )
-            if (!ok && cont.isActive) cont.resumeWith(kotlin.Result.failure(IllegalStateException("无法启动翻译进程")))
+            val ok = runCatching {
+                ctx.bindService(
+                    Intent(ctx, TranslateService::class.java), conn,
+                    Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+                )
+            }.getOrDefault(false)
+            if (!ok) {
+                // a failed bind must still be unbound, and must not stay the current connection
+                unbind(ctx, conn)
+                if (cont.isActive) cont.resumeWith(kotlin.Result.failure(IllegalStateException("无法启动翻译进程")))
+            }
         }
     }
 
@@ -462,8 +486,11 @@ object TranslateEngine {
 
     private fun stamp(t: Long) = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(t))
 
-    private fun unbind(ctx: Context) {
-        connection?.let { runCatching { ctx.unbindService(it) } }
+    /** main thread. Unbinds [conn] if it is still the current connection (null: nothing to do). */
+    private fun unbind(ctx: Context, conn: ServiceConnection?) {
+        if (conn == null) return
+        runCatching { ctx.unbindService(conn) }
+        if (connection !== conn) return
         connection = null
         service = null
         loadedKey = null
@@ -475,12 +502,27 @@ object TranslateEngine {
             releaseJob?.cancel()
             releaseJob = scope.launch {
                 delay(afterMs)
-                if (holds.get() > 0 || synchronized(lock) { queue.isNotEmpty() || running != null }) return@launch
-                runCatching { service?.release() }
-                withContext(Dispatchers.Main) { unbind(ctx) }
-                Log.i(TAG, "model released, translation process unbound")
+                releaseNow(ctx, force = false)
             }
         }
+    }
+
+    /**
+     * Frees the model and lets the process go. The state says "not loaded" before release() is
+     * sent, so a request coming in meanwhile loads again instead of using a released engine; and
+     * nothing in between can be cancelled halfway. [force]: even while requests run (unload).
+     */
+    private suspend fun releaseNow(ctx: Context, force: Boolean) = connMutex.withLock {
+        if (!force && (holds.get() > 0 || synchronized(lock) { queue.isNotEmpty() || running != null })) return@withLock
+        val s = service
+        val conn = connection ?: return@withLock
+        withContext(NonCancellable) {
+            loadedKey = null
+            loaded = false
+            runCatching { s?.release() }
+            withContext(Dispatchers.Main) { unbind(ctx, conn) }
+        }
+        Log.i(TAG, "model released, translation process unbound")
     }
 
     /**

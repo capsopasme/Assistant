@@ -170,9 +170,11 @@ std::vector<int> Engine::pick_cpus(int n_threads) {
         long f = 0;
         std::ifstream in("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
         if (in) in >> f;
-        by_freq[f].push_back(i);
+        // a core taken offline (thermal / core control) may have no readable cpufreq: leave just
+        // that one out, the topology of the others still holds
+        if (f > 0) by_freq[f].push_back(i);
     }
-    if (by_freq.size() <= 1 || by_freq.count(0)) {
+    if (by_freq.size() <= 1) {
         // one cluster, or no cpufreq (host / container): the first cores this process may use
         cpu_set_t allowed;
         CPU_ZERO(&allowed);
@@ -253,20 +255,13 @@ bool Engine::load(const std::string& path) {
         return false;
     }
 
-    std::vector<int> cpus = cfg_.cpus.empty() ? pick_cpus(cfg_.n_threads) : cfg_.cpus;
-    int threads = std::max(1, cfg_.cpus.empty() ? std::min<int>(cfg_.n_threads, (int)cpus.size()) : cfg_.n_threads);
-    cfg_.cpus = cpus;
-    cfg_.n_threads = threads;
-
-    ggml_threadpool_params tp = ggml_threadpool_params_default(threads);
-    for (int c : cpus)
-        if (c >= 0 && c < GGML_MAX_N_THREADS) tp.cpumask[c] = true;
-    tp.strict_cpu = false;  // threads float over the chosen cluster: the kernel balances heat
-    tp.poll = 0;            // workers sleep on a condition variable between graphs, no spinning
-    tp.paused = true;       // and stay asleep until the first graph
-    tp.prio = GGML_SCHED_PRIO_NORMAL;
-    pool_ = ggml_threadpool_new(&tp);
-    if (!pool_) {
+    const bool fixed = !cfg_.cpus.empty();  // cores given by the caller: used as they are, never refitted
+    std::vector<int> cpus = fixed ? cfg_.cpus : pick_cpus(cfg_.n_threads);
+    std::sort(cpus.begin(), cpus.end());
+    int threads = std::max(1, fixed ? cfg_.n_threads : std::min<int>(cfg_.n_threads, (int)cpus.size()));
+    want_threads_ = threads;
+    if (!fixed) cluster_ = cpus;
+    if (!make_pool(cpus, threads)) {
         error_ = "cannot create thread pool";
         return false;
     }
@@ -432,6 +427,8 @@ Result Engine::translate(const Request& req, const PartialFn& partial, int parti
     };
     // cancelled before it started (the cancel came first): nothing evaluated, the cache stays
     if (aborted()) return finish(abort_status());
+    fit_pool();
+    res.threads = cfg_.n_threads;
 
     std::vector<int32_t> prompt = build_tokens(build_prompt(req));
     const int src_tokens = (int)tokenize_text(req.text).size();
@@ -531,6 +528,57 @@ Result Engine::translate(const Request& req, const PartialFn& partial, int parti
     return finish(Status::ok);
 }
 
+std::vector<int> Engine::allowed_cpus() {
+    std::vector<int> out;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) != 0) return out;
+    for (int i = 0; i < CPU_SETSIZE; i++)
+        if (CPU_ISSET(i, &set)) out.push_back(i);
+    return out;
+}
+
+bool Engine::make_pool(const std::vector<int>& cpus, int threads) {
+    ggml_threadpool_params tp = ggml_threadpool_params_default(threads);
+    for (int c : cpus)
+        if (c >= 0 && c < GGML_MAX_N_THREADS) tp.cpumask[c] = true;
+    tp.strict_cpu = false;  // threads float over the chosen cluster: the kernel balances heat
+    tp.poll = 0;            // workers sleep on a condition variable between graphs, no spinning
+    tp.paused = true;       // and stay asleep until the first graph
+    tp.prio = GGML_SCHED_PRIO_NORMAL;
+    ggml_threadpool* p = ggml_threadpool_new(&tp);
+    if (!p) return false;
+    if (ctx_) llama_detach_threadpool(ctx_);
+    if (pool_) ggml_threadpool_free(pool_);
+    pool_ = p;
+    cfg_.cpus = cpus;
+    cfg_.n_threads = threads;
+    if (ctx_) {
+        llama_attach_threadpool(ctx_, pool_, pool_);
+        llama_set_n_threads(ctx_, threads, threads);
+    }
+    return true;
+}
+
+// Called on the compute thread before a request, with the pool paused. ggml put this thread on
+// the pool's cores at the last graph (the workers when they were created). If it is anywhere
+// else now, the process was moved to another cpuset since: Android resets the affinity of every
+// thread then, so the workers have lost their cores too, and in a cpuset without the chosen
+// cluster (background: the efficiency cores) more threads than cores would spin against each
+// other in ggml's barrier. A new pool on the cores allowed now (the chosen ones if possible),
+// with no more threads than those cores. Usually nothing changed: one syscall.
+void Engine::fit_pool() {
+    if (!pool_ || cluster_.empty()) return;
+    std::vector<int> now = allowed_cpus();
+    if (now.empty() || now == cfg_.cpus) return;
+    std::vector<int> use;
+    for (int c : cluster_)
+        if (std::binary_search(now.begin(), now.end(), c)) use.push_back(c);
+    if (use.empty()) use = now;
+    const int threads = std::max(1, std::min<int>(want_threads_, (int)use.size()));
+    if (!make_pool(use, threads)) return;  // keep the old pool: slower, still correct
+}
+
 std::string Engine::describe() const {
     std::string s;
     char buf[256];
@@ -541,6 +589,13 @@ std::string Engine::describe() const {
     }
     s += ", threads " + std::to_string(cfg_.n_threads) + " on cpu";
     for (size_t i = 0; i < cfg_.cpus.size(); i++) s += (i ? "," : " ") + std::to_string(cfg_.cpus[i]);
+    // where this (compute) thread may run now: the pool's cores, unless the cpuset says otherwise
+    std::vector<int> now = allowed_cpus();
+    if (!now.empty() && now != cfg_.cpus) {
+        s += " (allowed now";
+        for (size_t i = 0; i < now.size(); i++) s += (i ? "," : " ") + std::to_string(now[i]);
+        s += ")";
+    }
     s += ", ctx " + std::to_string(cfg_.n_ctx);
     return s;
 }

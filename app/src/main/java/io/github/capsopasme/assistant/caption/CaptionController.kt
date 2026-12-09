@@ -75,6 +75,7 @@ object CaptionController {
     private var app: Context? = null
     private var capture: CaptureSource? = null
     private var holdingTranslator = false
+    private var lastTranslateAt = 0L  // elapsed realtime of the last sentence sent to translation
 
     // why we are not capturing right now
     private var screenOff = false
@@ -223,7 +224,11 @@ object CaptionController {
             return
         }
         if (dictation) return
-        if (translating) holdTranslator(ctx)
+        if (translating) {
+            holdTranslator(ctx)
+            lastTranslateAt = SystemClockCompat.elapsed()
+            scheduleIdleRelease()
+        }
         _status.value = Status(Phase.STARTING, "正在启动…")
         sessionPartial = wantPartial(ctx)
         VoiceInput.startCaption(ctx, listener, MAX_SEGMENT_MS, sessionPartial)
@@ -359,8 +364,11 @@ object CaptionController {
 
     // --- lines -------------------------------------------------------------------------------
 
-    /** partial results are shown unless only translations are */
-    private fun wantPartial(ctx: Context) = Prefs.get(ctx).captionShow != Prefs.CAPTION_TRANSLATION
+    /** partial results are shown unless only translations are, or the setting says not to */
+    private fun wantPartial(ctx: Context): Boolean {
+        val prefs = Prefs.get(ctx)
+        return prefs.captionPartial && prefs.captionShow != Prefs.CAPTION_TRANSLATION
+    }
 
     /** a finished sentence: shown now, its translation filled in when it comes */
     private fun line(original: String, inTarget: Boolean, translate: Boolean, lang: String = "") {
@@ -376,6 +384,10 @@ object CaptionController {
         history.addLast(original)
         while (history.size > HISTORY) history.removeFirst()
         if (!translate) return
+        // let go after a while without anything to translate (see idleRelease); hold again now
+        lastTranslateAt = SystemClockCompat.elapsed()
+        holdTranslator(ctx)
+        scheduleIdleRelease()
         val source = lang.takeIf { it in SOURCES }.orEmpty()
         val target = Prefs.get(ctx).captionTarget
         jobs[id] = AppScope.launch {
@@ -476,7 +488,31 @@ object CaptionController {
     private fun releaseTranslator(ctx: Context) {
         if (!holdingTranslator) return
         holdingTranslator = false
+        main.removeCallbacks(idleRelease)
         TranslateEngine.release(ctx)
+    }
+
+    /**
+     * Nothing to translate for [IDLE_RELEASE_MS] (a Chinese video, a long pause): the model is let
+     * go like after the keyboard's last request, so the translator process and its buffers don't
+     * stay pinned for as long as the captions are on. The next sentence to translate loads it
+     * again (a few hundred ms while its pages are still cached).
+     */
+    private val idleRelease: Runnable = Runnable {
+        val ctx = app ?: return@Runnable
+        if (!holdingTranslator) return@Runnable
+        val idle = SystemClockCompat.elapsed() - lastTranslateAt
+        if (jobs.isEmpty() && idle >= IDLE_RELEASE_MS) {
+            Log.i(TAG, "nothing to translate for ${idle / 1000} s: translator let go")
+            releaseTranslator(ctx)
+        } else {
+            main.postDelayed(idleRelease, (IDLE_RELEASE_MS - idle).coerceAtLeast(10_000L))
+        }
+    }
+
+    private fun scheduleIdleRelease() {
+        main.removeCallbacks(idleRelease)
+        main.postDelayed(idleRelease, IDLE_RELEASE_MS)
     }
 
     /** no model, or translation switched off after crashes: originals only until it is back */
@@ -497,7 +533,11 @@ object CaptionController {
         val before = lastTranslating
         lastTranslating = now
         if (now) {
-            if (!screenOff && !dictation && _status.value.phase != Phase.PAUSED) holdTranslator(ctx)
+            if (!screenOff && !dictation && _status.value.phase != Phase.PAUSED) {
+                holdTranslator(ctx)
+                lastTranslateAt = SystemClockCompat.elapsed()
+                scheduleIdleRelease()
+            }
         } else {
             cancelTranslations()
             releaseTranslator(ctx)
@@ -524,7 +564,7 @@ object CaptionController {
         val ctx = app ?: return
         if (!on) return
         when (key) {
-            Prefs.KEY_CAPTION_SHOW -> {
+            Prefs.KEY_CAPTION_SHOW, Prefs.KEY_CAPTION_PARTIAL -> {
                 syncTranslating(ctx)
                 val active = !screenOff && !dictation && _status.value.phase != Phase.PAUSED
                 if (active && wantPartial(ctx) != sessionPartial) {
@@ -639,6 +679,7 @@ object CaptionController {
     private const val CLEAR_AFTER_MS = 7_000L
     private const val HISTORY = 4
     private const val STABLE_MS = 60_000L
+    private const val IDLE_RELEASE_MS = 3 * 60_000L
     private val RETRY_DELAYS_MS = longArrayOf(2_000, 5_000, 15_000)
     private const val BATTERY_CHECK_MS = 60_000L
     private const val HOT_PAUSE_C = 42f

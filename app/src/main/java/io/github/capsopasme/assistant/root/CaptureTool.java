@@ -154,7 +154,7 @@ public final class CaptureTool {
                 }
             }
             if (silent) {
-                zeroRun += n;
+                zeroRun = Math.min(zeroRun + n, Integer.MAX_VALUE - CHUNK);  // days of silence: no overflow
                 if (zeroRun > SILENCE_KEEP) continue; // nothing playing: don't write, don't wake anyone
             } else {
                 zeroRun = 0;
