@@ -1,6 +1,6 @@
 // JNI bridge for io.github.capsopasme.assistant.translate.MtNative (loaded only in the ":translate"
-// process). One Handle per loaded model; load/translate run on one worker thread, cancel() may come
-// from any thread. Texts cross the boundary as UTF-16 (GetStringChars / NewString): modified UTF-8
+// process). One Handle per loaded model; create/load/translate/destroy run on the service's one
+// worker thread, cancel()/abort() may come from any thread. Texts cross the boundary as UTF-16 (GetStringChars / NewString): modified UTF-8
 // would mangle anything outside the BMP (emoji).
 #include <android/log.h>
 #include <jni.h>
@@ -53,8 +53,10 @@ std::string utf8(JNIEnv* env, jstring s) {
     return out;
 }
 
-// s must be valid UTF-8 (the engine sanitizes its output)
-jstring jstr(JNIEnv* env, const std::string& s) {
+// The engine's texts are valid UTF-8, its error messages (llama.cpp log lines) need not be: anything
+// invalid becomes U+FFFD first, so the decoding below only ever sees well-formed sequences.
+jstring jstr(JNIEnv* env, const std::string& in) {
+    const std::string s = mt::utf8_sanitize(in);
     std::u16string w;
     w.reserve(s.size());
     const unsigned char* p = (const unsigned char*)s.data();
@@ -97,6 +99,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM*, void*) {
 JNIEXPORT jlong JNICALL Java_io_github_capsopasme_assistant_translate_MtNative_create(
     JNIEnv* env, jobject, jint threads, jintArray cpus, jint nCtx, jboolean warmup) {
     mt::Config cfg;
+    cfg.nice = 0;  // the worker thread's own priority (set in Kotlin) carries over to the compute threads
     if (threads > 0) cfg.n_threads = threads;
     if (nCtx >= 256) cfg.n_ctx = nCtx;
     cfg.warmup = warmup;
@@ -119,7 +122,7 @@ JNIEXPORT jstring JNICALL Java_io_github_capsopasme_assistant_translate_MtNative
 // stats (optional, >= 8): status, prompt tokens, reused tokens, generated tokens, prompt ms,
 // generation ms, stopped by EOS, loop cut. Returns null unless status is ok; see lastError().
 JNIEXPORT jstring JNICALL Java_io_github_capsopasme_assistant_translate_MtNative_translate(
-    JNIEnv* env, jobject, jlong h, jstring text, jstring target, jstring source, jstring context,
+    JNIEnv* env, jobject, jlong h, jlong id, jstring text, jstring target, jstring source, jstring context,
     jboolean greedy, jint timeoutMs, jobject listener, jint partialMs, jlongArray stats) {
     gLastError.clear();
     if (!h) {
@@ -133,6 +136,7 @@ JNIEXPORT jstring JNICALL Java_io_github_capsopasme_assistant_translate_MtNative
     req.context = utf8(env, context);
     req.greedy = greedy;
     req.timeout_ms = timeoutMs;
+    req.id = (uint64_t)id;
 
     mt::PartialFn partial;
     jmethodID onPartial = nullptr;
@@ -168,8 +172,12 @@ JNIEXPORT jstring JNICALL Java_io_github_capsopasme_assistant_translate_MtNative
     return gLastError.empty() ? nullptr : jstr(env, gLastError);
 }
 
-JNIEXPORT void JNICALL Java_io_github_capsopasme_assistant_translate_MtNative_cancel(JNIEnv*, jobject, jlong h) {
-    if (h) E(h)->cancel();
+JNIEXPORT void JNICALL Java_io_github_capsopasme_assistant_translate_MtNative_cancel(JNIEnv*, jobject, jlong h, jlong id) {
+    if (h) E(h)->cancel((uint64_t)id);
+}
+
+JNIEXPORT void JNICALL Java_io_github_capsopasme_assistant_translate_MtNative_abort(JNIEnv*, jobject, jlong h) {
+    if (h) E(h)->abort();
 }
 
 JNIEXPORT void JNICALL Java_io_github_capsopasme_assistant_translate_MtNative_clearCache(JNIEnv*, jobject, jlong h) {

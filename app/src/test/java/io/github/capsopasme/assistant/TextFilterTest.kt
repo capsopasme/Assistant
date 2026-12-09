@@ -1,11 +1,14 @@
 package io.github.capsopasme.assistant
 
+import io.github.capsopasme.assistant.translate.MtModels
 import io.github.capsopasme.assistant.translate.TextFilter
 import io.github.capsopasme.assistant.translate.TextFilter.Caption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class TextFilterTest {
     @Test
@@ -39,6 +42,19 @@ class TextFilterTest {
         assertEquals(Caption.TRANSLATE, TextFilter.caption("See you tomorrow", "", "", "zh"))
         assertEquals(Caption.ORIGINAL_ONLY, TextFilter.caption("明天见", "", "", "zh"))
         assertEquals(Caption.TRANSLATE, TextFilter.caption("また明日", "ja", "Speech", "zh"))
+        // nothing to translate in digits and symbols
+        assertEquals(Caption.ORIGINAL_ONLY, TextFilter.caption("2024", "en", "Speech", "zh"))
+        assertEquals(Caption.ORIGINAL_ONLY, TextFilter.caption("3.5%", "", "", "zh"))
+    }
+
+    @Test
+    fun resumedDownloadMustContinueWhereThePartEnds() {
+        val size = 1_000L
+        MtModels.checkRange("bytes 400-999/1000", 400, size)
+        MtModels.checkRange("bytes 400-999/*", 400, size)
+        assertThrows(IOException::class.java) { MtModels.checkRange("bytes 0-999/1000", 400, size) }
+        assertThrows(IOException::class.java) { MtModels.checkRange("bytes 400-1199/1200", 400, size) }
+        assertThrows(IOException::class.java) { MtModels.checkRange(null, 400, size) }
     }
 
     @Test

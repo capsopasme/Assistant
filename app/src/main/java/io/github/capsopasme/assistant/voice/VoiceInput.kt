@@ -64,6 +64,7 @@ object VoiceInput {
     private const val KEY_LANG = "lang"
     private const val KEY_EVENT = "event"
     private const val KEY_REASON = "reason"
+    private const val KEY_LANGUAGE = "language"
     private const val REASON_PREEMPTED = "preempted"
 
     private const val SAMPLE_RATE = 16000
@@ -140,7 +141,9 @@ object VoiceInput {
             service = null
             pending.clear()
             if (sessionId != 0) failSession("语音识别服务断开了")
-            if (captionId != 0) failCaption("语音识别服务断开了")
+            // also while the captions wait for the keyboard: the "keyboard is done" message would
+            // have come over this connection and is lost with it
+            if (captionId != 0 || captionWaitsForKeyboard) failCaption("语音识别服务断开了")
             // the system rebinds by itself while the binding exists
         }
 
@@ -341,9 +344,11 @@ object VoiceInput {
      * Starts (or resumes) the caption session: low priority, no idle stop, sentences cut after
      * [maxSegmentMs]. Audio goes in with [sendCaptionAudio]. While the panel dictates it only
      * waits ([CaptionListener.onPaused] now, [CaptionListener.onResumable] later). Holds the
-     * binding until [stopCaption].
+     * binding until [stopCaption]. [partial]: whether partial results are wanted (they cost a
+     * decode of the whole sentence every half second). The language is always detected: the
+     * keyboard's language setting is for what the user says, not for what the phone plays.
      */
-    fun startCaption(context: Context, l: CaptionListener, maxSegmentMs: Int): Boolean {
+    fun startCaption(context: Context, l: CaptionListener, maxSegmentMs: Int, partial: Boolean = true): Boolean {
         appContext = context.applicationContext
         if (captionListener == null) retain(context)
         captionListener = l
@@ -355,6 +360,7 @@ object VoiceInput {
         if (captionId != 0) enqueue(Message.obtain(null, MSG_CANCEL, captionId, 0).apply { data = Bundle() })
         captionId = 0
         main.removeCallbacks(resumeCaption)
+        main.removeCallbacks(keyboardCheck)
         if (sessionId != 0) {
             captionWaitsForPanel = true
             l.onPaused()
@@ -366,7 +372,8 @@ object VoiceInput {
         captionId = id
         enqueue(Message.obtain(null, MSG_START, id, 0).apply {
             data = Bundle().apply {
-                putBoolean(KEY_PARTIAL, true)
+                putBoolean(KEY_PARTIAL, partial)
+                putString(KEY_LANGUAGE, "auto")  // older Audio Input versions ignore it
                 putInt(KEY_IDLE_STOP_MS, 0)
                 putBoolean(KEY_LOW_PRIORITY, true)
                 putInt(KEY_MAX_SEGMENT_MS, maxSegmentMs)
@@ -386,6 +393,7 @@ object VoiceInput {
     /** captions off: ends the session and lets the binding go */
     fun stopCaption() {
         main.removeCallbacks(resumeCaption)
+        main.removeCallbacks(keyboardCheck)
         if (captionId != 0) enqueue(Message.obtain(null, MSG_CANCEL, captionId, 0).apply { data = Bundle() })
         captionId = 0
         captionWaitsForPanel = false
@@ -406,8 +414,11 @@ object VoiceInput {
             EVT_ERROR -> {
                 captionId = 0
                 if (d.getString(KEY_REASON) == REASON_PREEMPTED) {
-                    // the keyboard is dictating: Audio Input tells us (EVT_PREEMPT_ENDED) when it's done
+                    // the keyboard is dictating: Audio Input tells us (EVT_PREEMPT_ENDED) when it's done,
+                    // and should that message ever get lost, a new try every so often finds out
                     captionWaitsForKeyboard = true
+                    main.removeCallbacks(keyboardCheck)
+                    main.postDelayed(keyboardCheck, KEYBOARD_CHECK_MS)
                     l.onPaused()
                 } else {
                     val m = d.getString(KEY_MESSAGE).orEmpty()
@@ -423,12 +434,19 @@ object VoiceInput {
 
     private fun failCaption(message: String) {
         captionId = 0
+        captionWaitsForKeyboard = false
+        main.removeCallbacks(keyboardCheck)
         captionListener?.onError(message)
     }
 
     /** the panel starts dictating: the caption session makes room (the bridge serves one at a time) */
     private fun pauseCaptionForPanel() {
         main.removeCallbacks(resumeCaption)
+        main.removeCallbacks(keyboardCheck)
+        // Audio Input forgets that the captions gave way to the keyboard when the panel starts a
+        // session, so no "keyboard done" will come: after the panel the captions simply try again
+        // (still dictating, the keyboard makes them wait once more)
+        captionWaitsForKeyboard = false
         val l = captionListener ?: return
         if (captionId != 0) {
             enqueue(Message.obtain(null, MSG_CANCEL, captionId, 0).apply { data = Bundle() })
@@ -455,11 +473,21 @@ object VoiceInput {
     private fun onKeyboardDone() {
         if (!captionWaitsForKeyboard) return
         captionWaitsForKeyboard = false
+        main.removeCallbacks(keyboardCheck)
         if (captionId == 0 && !captionWaitsForPanel) captionListener?.onResumable()
+    }
+
+    /** still waiting for the keyboard after a long while: try again (it answers "wait" if still busy) */
+    private val keyboardCheck = Runnable {
+        if (captionWaitsForKeyboard && captionId == 0 && sessionId == 0 && !captionWaitsForPanel) {
+            captionWaitsForKeyboard = false
+            captionListener?.onResumable()
+        }
     }
 
     /** the panel often listens again right away (a follow-up question): don't restart in between */
     private const val CAPTION_RESUME_DELAY_MS = 1_500L
+    private const val KEYBOARD_CHECK_MS = 30_000L
 
     /** Microphone capture on its own thread; chunks are handed to the main thread in order. */
     private class Recorder(private val id: Int) {

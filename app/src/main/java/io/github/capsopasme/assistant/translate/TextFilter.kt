@@ -78,9 +78,10 @@ object TextFilter {
         val letters = t.count { Character.isLetter(it) }
         // a word or two under music or laughter: mostly hallucinated, no use translating
         if (event.trim('<', '|', '>') in NON_SPEECH && letters < 6) return Caption.SKIP
+        // only digits and symbols ("2024", "3.5%"): the same in every language
+        if (letters == 0) return Caption.ORIGINAL_ONLY
         val l = lang.ifEmpty { guessLang(t) }
         if (l.isNotEmpty() && family(l) == family(target)) return Caption.ORIGINAL_ONLY
-        if (l.isEmpty() && guessLang(t).let { it.isNotEmpty() && family(it) == family(target) }) return Caption.ORIGINAL_ONLY
         return Caption.TRANSLATE
     }
 

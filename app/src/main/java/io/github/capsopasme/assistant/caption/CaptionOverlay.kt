@@ -1,7 +1,9 @@
 package io.github.capsopasme.assistant.caption
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -38,15 +40,29 @@ object CaptionOverlay {
     private var translationView: TextView? = null
     private var lp: WindowManager.LayoutParams? = null
     private var screenH = 0
+    private var screenW = 0
+    private var margin = 0
+    private var app: Context? = null
     @Volatile private var hiddenForCapture = false
     private var hasContent = false
 
     val shown get() = bar != null
 
-    fun show(context: Context, onLongPress: () -> Unit) {
-        if (bar != null) return
+    /** the screen turned: the bar's width and height follow at once, not only with the next line */
+    private val rotation = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            main.post { fitToScreen() }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
+
+    /** false if the bar can't be shown (overlay not allowed right now): captions are no use then */
+    fun show(context: Context, onLongPress: () -> Unit): Boolean {
+        if (bar != null) return true
         val ctx = context.applicationContext
-        val w = ctx.getSystemService(WindowManager::class.java) ?: return
+        val w = ctx.getSystemService(WindowManager::class.java) ?: return false
         val dm = ctx.resources.displayMetrics
         fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm)
         val prefs = Prefs.get(ctx)
@@ -81,7 +97,9 @@ object CaptionOverlay {
             addView(translation, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
             visibility = View.GONE
         }
-        val maxWidth = (dm.widthPixels - dp(24f)).toInt()
+        margin = dp(24f).toInt()
+        screenW = w.currentWindowMetrics.bounds.width()
+        val maxWidth = (screenW - margin).coerceAtLeast(margin)
         original.maxWidth = maxWidth
         translation.maxWidth = maxWidth
 
@@ -98,12 +116,37 @@ object CaptionOverlay {
             title = "Captions"
         }
         dragAndLongPress(ctx, v, params, w, onLongPress)
-        if (runCatching { w.addView(v, params) }.isFailure) return
+        if (runCatching { w.addView(v, params) }.isFailure) return false
         wm = w
         bar = v
         lp = params
         originalView = original
         translationView = translation
+        app = ctx
+        ctx.registerComponentCallbacks(rotation)
+        return true
+    }
+
+    /**
+     * After a turn of the screen: the lines as wide as the screen is now (a bar sized for portrait
+     * would cover half a landscape video, one sized for landscape would run off a portrait screen),
+     * at the same relative height, never off the screen.
+     */
+    private fun fitToScreen() {
+        val v = bar ?: return
+        val w = wm ?: return
+        val params = lp ?: return
+        val b = w.currentWindowMetrics.bounds
+        if (b.width() != screenW) {
+            screenW = b.width()
+            val maxWidth = (screenW - margin).coerceAtLeast(margin)
+            originalView?.maxWidth = maxWidth
+            translationView?.maxWidth = maxWidth
+        }
+        if (b.height() != screenH && screenH > 0) params.y = (params.y.toFloat() / screenH * b.height()).toInt()
+        screenH = b.height()
+        params.y = params.y.coerceIn(0, (screenH - v.height).coerceAtLeast(0))
+        runCatching { w.updateViewLayout(v, params) }
     }
 
     private fun currentHeight(w: WindowManager): Int = w.currentWindowMetrics.bounds.height()
@@ -167,17 +210,8 @@ object CaptionOverlay {
             visibility = if (t.isEmpty()) View.GONE else View.VISIBLE
         }
         hasContent = o.isNotEmpty() || t.isNotEmpty()
-        // the screen turned (a video went full screen): keep the bar at the same relative height
-        val w = wm
-        val params = lp
-        if (w != null && params != null) {
-            val h = currentHeight(w)
-            if (h != screenH && screenH > 0) {
-                params.y = (params.y.toFloat() / screenH * h).toInt()
-                screenH = h
-                runCatching { w.updateViewLayout(v, params) }
-            }
-        }
+        // the screen turned (a video went full screen) and the callback has not come yet
+        wm?.currentWindowMetrics?.bounds?.let { b -> if (b.width() != screenW || b.height() != screenH) fitToScreen() }
         v.visibility = if (hasContent && !hiddenForCapture) View.VISIBLE else View.GONE
     }
 
@@ -192,6 +226,9 @@ object CaptionOverlay {
 
     fun hide() {
         val v = bar ?: return
+        main.removeCallbacksAndMessages(null)  // a pending long press, a pending fit
+        runCatching { app?.unregisterComponentCallbacks(rotation) }
+        app = null
         runCatching { wm?.removeView(v) }
         bar = null
         wm = null

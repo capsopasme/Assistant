@@ -5,6 +5,8 @@
 //
 // Input lines: "target|source|text" (source may be empty). Prefixes:
 //   "!cancel MS target|source|text"   cancel from another thread after MS milliseconds
+//   "!precancel target|source|text"   cancel the request before it starts (the cancel came first)
+//   "!stalecancel target|source|text" cancel the previous request's id first (must not stop this one)
 //   "!timeout MS target|source|text"  request timeout of MS milliseconds
 //   "!ctx CONTEXT>>target|source|text" background sentences for the request
 //   "!clear"                          drop the KV cache
@@ -180,6 +182,7 @@ int main(int argc, char** argv) {
     fflush(stdout);
 
     std::string line;
+    uint64_t next_id = 1;
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
         if (line == "!clear") {
@@ -187,6 +190,11 @@ int main(int argc, char** argv) {
             continue;
         }
         int cancel_ms = -1, timeout_ms = 15000;
+        bool precancel = false, stalecancel = false;
+        if (line.rfind("!precancel ", 0) == 0 || line.rfind("!stalecancel ", 0) == 0) {
+            (line[1] == 'p' ? precancel : stalecancel) = true;
+            line = line.substr(line.find(' ') + 1);
+        }
         std::string context;
         if (line.rfind("!cancel ", 0) == 0 || line.rfind("!timeout ", 0) == 0) {
             bool is_cancel = line[1] == 'c';
@@ -210,6 +218,9 @@ int main(int argc, char** argv) {
         req.context = context;
         req.greedy = greedy;
         req.timeout_ms = timeout_ms;
+        req.id = next_id++;
+        if (precancel) eng.cancel(req.id);
+        if (stalecancel) eng.cancel(req.id - 1);
         std::thread canceller;
         std::atomic<bool> done{false};
         if (cancel_ms >= 0) {
@@ -217,7 +228,7 @@ int main(int argc, char** argv) {
                 auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(cancel_ms);
                 while (!done.load() && std::chrono::steady_clock::now() < until)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                if (!done.load()) eng.cancel();
+                if (!done.load()) eng.cancel(req.id);
             });
         }
         int partials = 0;

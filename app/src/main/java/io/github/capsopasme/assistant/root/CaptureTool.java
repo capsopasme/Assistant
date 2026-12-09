@@ -38,16 +38,21 @@ import java.lang.reflect.Method;
  *
  * Output on stdout: one text line, "OK rate=16000 ch=1 src=... in=...", or "ERR message" (exit 1),
  * then raw 16 kHz mono s16le PCM. Exact digital silence (nothing playing) is not written after
- * 1.5 s of it: the reader then just waits, nothing wakes up for nothing. Ends when stdin reaches
- * EOF (the assistant closed it, or died) or stdout breaks; the policy is unregistered on the way
- * out (and by the audio service itself if this process is killed: it watches the policy's binder).
+ * 2.5 s of it: the reader then just waits, nothing wakes up for nothing (2.5 s: longer than the
+ * longest pause Audio Input may wait for to end a sentence, 2 s, so the last sentence before a
+ * pause is still finished). Ends when stdin reaches EOF (the assistant closed it, or died) or
+ * stdout breaks; the policy is unregistered on the way out (and by the audio service itself if
+ * this process is gone: it watches the policy's binder). This process runs as root, so the
+ * assistant cannot kill it: on EOF it always ends by itself, even while starting up or with a
+ * read that does not return (then it halts after a grace period).
  *
  * --probe S: capture S seconds and print "PROBE frames=.. rms=.. peak=.. nonzero=.." instead.
  */
 public final class CaptureTool {
     private static final int OUT_RATE = 16000;
     private static final int CHUNK = OUT_RATE / 10; // 100 ms out
-    private static final int SILENCE_KEEP = OUT_RATE * 3 / 2; // zeros still written after sound
+    private static final int SILENCE_KEEP = OUT_RATE * 5 / 2; // zeros still written after sound
+    private static final long EXIT_GRACE_MS = 2000; // after EOF on stdin, for the orderly way out
     private static final String SHELL = "com.android.shell";
 
     private static volatile boolean running = true;
@@ -92,11 +97,12 @@ public final class CaptureTool {
         Context ctx = fakeContext();
 
         Source src = playback ? new PlaybackSource(ctx) : new MicSource(ctx);
+        // before starting: a start-up that hangs must end too when the assistant gives up on it
+        if (probe == 0) watchStdin();
         try {
             src.start();
             if (probe > 0) return probe(src, probe);
             line("OK rate=" + OUT_RATE + " ch=1 src=" + args[0] + " in=" + src.describe());
-            watchStdin();
             pump(src);
             return 0;
         } finally {
@@ -104,7 +110,12 @@ public final class CaptureTool {
         }
     }
 
-    /** stdin closed: the assistant stopped the captions or went away */
+    /**
+     * stdin closed: the assistant stopped the captions or went away. The pump then ends, the
+     * policy is unregistered and the process exits; if that does not happen within
+     * {@link #EXIT_GRACE_MS} (a start that hangs, a read that never returns) it halts: nobody else
+     * can end a root process, and the audio service drops the policy once this process is gone.
+     */
     private static void watchStdin() {
         Thread t = new Thread(() -> {
             try {
@@ -116,6 +127,11 @@ public final class CaptureTool {
             } catch (IOException ignored) {
             }
             running = false;
+            try {
+                Thread.sleep(EXIT_GRACE_MS);
+            } catch (InterruptedException ignored) {
+            }
+            Runtime.getRuntime().halt(0);
         }, "stdin-watch");
         t.setDaemon(true);
         t.start();
@@ -286,11 +302,8 @@ public final class CaptureTool {
             for (int usage : new int[]{AudioAttributes.USAGE_MEDIA, AudioAttributes.USAGE_GAME, AudioAttributes.USAGE_UNKNOWN}) {
                 addMixRule.invoke(ruleBuilder, matchUsage, new AudioAttributes.Builder().setUsage(usage).build());
             }
-            try {
-                // a video call's far end is speech worth captioning too
-                ruleBuilderClass.getMethod("voiceCommunicationCaptureAllowed", boolean.class).invoke(ruleBuilder, true);
-            } catch (NoSuchMethodException ignored) {
-            }
+            // No USAGE_VOICE_COMMUNICATION rule: calls are not routed through this policy (call audio
+            // paths are delicate), so voiceCommunicationCaptureAllowed would change nothing.
             Object rule = ruleBuilderClass.getMethod("build").invoke(ruleBuilder);
 
             Class<?> mixClass = Class.forName("android.media.audiopolicy.AudioMix");
@@ -375,6 +388,7 @@ public final class CaptureTool {
         private final float[] hist = new float[TAPS];
         private int pos = 0; // next write index in hist
         private int phase = 0; // input samples since the last output, mod 3
+        private int zeros = 0; // zero samples in a row at the end of hist (>= TAPS: hist is all zeros)
 
         static {
             double fc = 7000.0 / 48000.0;
@@ -392,9 +406,22 @@ public final class CaptureTool {
 
         /** @param frames stereo frames in [in]; returns samples written to [out] */
         int process(short[] in, int frames, short[] out) {
+            if (zeros >= TAPS && allZero(in, frames * 2)) {
+                // digital silence with a silent history: every output is exactly 0, no filtering
+                // (an all-zero ring buffer looks the same from any position, so pos may stay)
+                int o = 0;
+                for (int f = 0; f < frames && o < out.length; f++) {
+                    if (++phase < 3) continue;
+                    phase = 0;
+                    out[o++] = 0;
+                }
+                return o;
+            }
             int o = 0;
             for (int f = 0; f < frames && o < out.length; f++) {
-                hist[pos] = (in[2 * f] + in[2 * f + 1]) * 0.5f;
+                float x = (in[2 * f] + in[2 * f + 1]) * 0.5f;
+                hist[pos] = x;
+                zeros = x == 0f ? Math.min(zeros + 1, TAPS) : 0;
                 pos = pos + 1 == TAPS ? 0 : pos + 1;
                 if (++phase < 3) continue;
                 phase = 0;
@@ -408,6 +435,11 @@ public final class CaptureTool {
                 out[o++] = (short) Math.max(-32768, Math.min(32767, v));
             }
             return o;
+        }
+
+        private static boolean allZero(short[] a, int n) {
+            for (int i = 0; i < n; i++) if (a[i] != 0) return false;
+            return true;
         }
     }
 

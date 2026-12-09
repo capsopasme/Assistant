@@ -9,6 +9,9 @@ the app links) and checks what the app relies on:
 - a background ("context") request works
 - special tokens typed by the user are plain text (no prompt injection)
 - a request that times out / is cancelled reports so, and the next one works
+- a cancel that arrives before its request starts stops it at once and keeps the KV cache;
+  a cancel for an older request id does not stop the next one
+- the recommended sampling (not greedy) works and gives the same text for the same input
 
 usage: run.py MT_CLI MODEL.gguf [--threads N]
 Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set. Exit code 1 on any failure.
@@ -48,19 +51,50 @@ def main():
         ("after timeout", "en|zh|谢谢你的帮助。", ["ok", "eos", "no_cjk"]),
         ("cancel", "!cancel 30 en|zh|" + long_zh, ["status:cancelled"]),
         ("after cancel", "zh|en|See you tomorrow.", ["ok", "eos", "cjk"]),
+        ("cancelled before start", "!precancel zh|en|See you tomorrow.", ["status:cancelled", "no_work"]),
+        ("after early cancel", "zh|en|See you tomorrow.", ["ok", "eos", "cjk", "reused_all", "same_as:after cancel"]),
+        ("stale cancel", "!stalecancel en|zh|今天天气很好，我们下午去公园散步吧。", ["ok", "eos", "no_cjk", "same_as:zh→en"]),
+    ]
+    sampled_cases = [
+        ("sampled zh→en", "en|zh|今天天气很好，我们下午去公园散步吧。", ["ok", "eos", "no_cjk", "latin"]),
+        ("sampled en→zh", "zh|en|The meeting has been moved to next Tuesday afternoon because the manager is travelling.", ["ok", "eos", "cjk"]),
+        ("sampled again", "en|zh|今天天气很好，我们下午去公园散步吧。", ["ok", "eos", "no_cjk", "same_as:sampled zh→en"]),
     ]
 
-    p = subprocess.Popen([cli, "-m", model, "-t", threads, "--greedy"], stdin=subprocess.PIPE,
+    failures = []
+    rows = []
+    loads = []
+    for mode, extra, todo in (("greedy", ["--greedy"], cases), ("sampled", [], sampled_cases)):
+        if not run_cases(cli, model, threads, extra, todo, failures, rows, loads):
+            return 1
+
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"### Hy-MT3 through mt_engine ({threads} threads)\n\n")
+            f.write("\n\n".join(loads) + "\n\n")
+            f.write("| case | in | out | status | tokens | tok/s | KV reused | |\n|---|---|---|---|---|---|---|---|\n")
+            f.write("\n".join(r.replace("\n", " ") for r in rows) + "\n")
+    if failures:
+        print("\nFAILED:\n  " + "\n  ".join(failures))
+        return 1
+    print("\nall translation checks passed")
+    return 0
+
+
+def run_cases(cli, model, threads, extra, cases, failures, rows, loads):
+
+    p = subprocess.Popen([cli, "-m", model, "-t", threads] + extra, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1)
     first = json.loads(p.stdout.readline())
     if first.get("load") != "ok":
         print("model did not load:", first)
-        return 1
-    print(f"loaded in {first['ms']} ms: {first['engine']}")
+        return False
+    mode = "greedy" if extra else "sampled"
+    print(f"[{mode}] loaded in {first['ms']} ms: {first['engine']}")
+    loads.append(f"{mode}: loaded in {first['ms']} ms. {first['engine']}")
 
     results = {}
-    failures = []
-    rows = []
     for name, line, checks in cases:
         p.stdin.write(line + "\n")
         p.stdin.flush()
@@ -86,8 +120,12 @@ def main():
                 bad.append("hangul left")
             elif c == "reused" and r["reused"] <= 0:
                 bad.append("KV cache not reused")
+            elif c == "reused_all" and r["reused"] != r["prompt_tokens"] - 1:
+                bad.append(f"KV cache not kept ({r['reused']}/{r['prompt_tokens']} reused)")
+            elif c == "no_work" and (r["gen"] != 0 or r["prompt_tokens"] != 0):
+                bad.append("work was done for a request cancelled before it started")
             elif c.startswith("same_as:") and out != results[c.split(":", 1)[1]]["out"]:
-                bad.append("greedy output differs from the first run")
+                bad.append("output differs from the first run of the same input")
             elif c == "no_template" and (r["gen"] < 5 or not out.strip()):
                 # the stop token typed by the user must not end the answer
                 bad.append("special token acted as a template token")
@@ -99,23 +137,11 @@ def main():
         shown_in = r["in"] if len(r["in"]) <= 60 else r["in"][:57] + "…"
         shown_out = out if len(out) <= 80 else out[:77] + "…"
         print(f"[{name}] {r['status']} {r['gen']} tok {r['tok_s']} tok/s reused {r['reused']}/{r['prompt_tokens']}: {shown_out}  {mark}")
-        rows.append(f"| {name} | {shown_in} | {shown_out} | {r['status']} | {r['gen']} | {r['tok_s']} | {r['reused']}/{r['prompt_tokens']} | {mark} |")
+        rows.append(f"| {mode}: {name} | {shown_in} | {shown_out} | {r['status']} | {r['gen']} | {r['tok_s']} | {r['reused']}/{r['prompt_tokens']} | {mark} |")
 
     p.stdin.close()
     p.wait(timeout=30)
-
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as f:
-            f.write(f"### Hy-MT3 through mt_engine ({threads} threads, greedy)\n\n")
-            f.write(f"Loaded in {first['ms']} ms. {first['engine']}\n\n")
-            f.write("| case | in | out | status | tokens | tok/s | KV reused | |\n|---|---|---|---|---|---|---|---|\n")
-            f.write("\n".join(r.replace("\n", " ") for r in rows) + "\n")
-    if failures:
-        print("\nFAILED:\n  " + "\n  ".join(failures))
-        return 1
-    print("\nall translation checks passed")
-    return 0
+    return True
 
 
 if __name__ == "__main__":
