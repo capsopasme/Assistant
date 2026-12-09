@@ -60,7 +60,7 @@
             app:defaultValue="false"
             app:iconSpaceReserved="false"
             app:key="mt_greedy"
-            app:summary="关闭时用官方推荐的采样参数（同一句话结果也固定）；打开后每步取最可能的词，译文更保守"
+            app:summary="关闭时用官方推荐的采样参数（同一句话结果也固定）；打开后每步取最可能的词（仍带官方的轻微重复惩罚），译文更保守"
             app:title="贪心解码" />
         <SwitchPreferenceCompat
             app:defaultValue="true"

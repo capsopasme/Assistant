@@ -51,6 +51,7 @@ class TranslateSettingsActivity : AppCompatActivity() {
 
 class TranslateSettingsFragment : PreferenceFragmentCompat() {
     private var testing = false
+    private var benchError: String? = null  // the last benchmark failed: shown until the next run
 
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) MtModels.import(requireContext(), uri)
@@ -150,7 +151,12 @@ class TranslateSettingsFragment : PreferenceFragmentCompat() {
         findPreference<Preference>("mt_test")?.isEnabled = usable && !testing
         findPreference<Preference>("mt_bench")?.apply {
             isEnabled = usable && !testing
-            Prefs.get(ctx).mtBench?.let { b -> summary = benchSummary(JSONObject(b)) }
+            if (!testing) {
+                val saved = savedBench(ctx)
+                summary = benchError?.let { "测速失败：$it" }
+                    ?: saved?.let { benchSummary(it) }
+                    ?: "同一组句子分别用 2 / 3 / 4 线程各译一遍，比较速度（约一分钟）"
+            }
         }
         findPreference<Preference>("mt_enable")?.isVisible = TranslateEngine.disabled(ctx)
         findPreference<Preference>("mt_diag")?.summary = diagText()
@@ -206,16 +212,16 @@ class TranslateSettingsFragment : PreferenceFragmentCompat() {
     private fun runTest(text: String) {
         if (text.isEmpty()) return
         val ctx = requireContext().applicationContext
-        val toEnglish = TextFilter.keyboardNeedsTranslation(text)
+        // by script, not "has a Han character": Japanese has kanji too and goes into Chinese
+        val lang = TextFilter.guessLang(text)
+        val toEnglish = lang == "zh" || (lang.isEmpty() && TextFilter.cjkCount(text) > 0)
         val pref = findPreference<Preference>("mt_test") ?: return
         testing = true
         pref.summary = if (TranslateEngine.loaded) "翻译中…" else "加载模型并翻译中…（第一次要几秒）"
         refresh()
         viewLifecycleOwner.lifecycleScope.launch {
             val msg = try {
-                val r = TranslateEngine.translate(
-                    ctx, text, if (toEnglish) "en" else "zh", if (toEnglish) "zh" else TextFilter.guessLang(text),
-                )
+                val r = TranslateEngine.translate(ctx, text, if (toEnglish) "en" else "zh", if (toEnglish) "zh" else lang)
                 if (r.ok) {
                     "${r.text}\n\n" + (if (r.loadMs > 300) "加载 ${r.loadMs} ms，" else "") +
                         "提示词 ${r.promptTokens} 词元（复用 ${r.reused}）${r.promptMs} ms，生成 ${r.genTokens} 词元 ${r.genMs} ms，" +
@@ -244,16 +250,18 @@ class TranslateSettingsFragment : PreferenceFragmentCompat() {
         val ctx = requireContext().applicationContext
         val pref = findPreference<Preference>("mt_bench") ?: return
         testing = true
+        benchError = null
         refresh()
         viewLifecycleOwner.lifecycleScope.launch {
-            val r = runCatching {
-                TranslateEngine.benchmark(ctx) { p -> view?.post { pref.summary = p } }
+            val r = try {
+                runCatching { TranslateEngine.benchmark(ctx) { p -> view?.post { pref.summary = p } } }
+            } finally {
+                // also when the page is closed mid-way: back to the configured thread count
+                testing = false
+                TranslateEngine.unload(ctx)
             }
-            testing = false
-            // back to the configured thread count
-            TranslateEngine.unload(ctx)
+            r.onFailure { benchError = it.message ?: it.javaClass.simpleName }
             if (!isAdded) return@launch
-            r.onFailure { pref.summary = "测速失败：${it.message}" }
             refresh()
             r.onSuccess { j ->
                 val best = j.optInt("best")
@@ -271,13 +279,27 @@ class TranslateSettingsFragment : PreferenceFragmentCompat() {
         }
     }
 
+    /** the saved benchmark, if it was measured on the model selected now */
+    private fun savedBench(ctx: android.content.Context): JSONObject? {
+        val j = Prefs.get(ctx).mtBench?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        return j.takeIf { it.optString("model") == MtModels.selected(ctx).file }
+    }
+
     private fun benchSummary(j: JSONObject): String {
         val rows = j.optJSONArray("rows") ?: return ""
         val parts = (0 until rows.length()).map { i ->
             val r = rows.getJSONObject(i)
             "${r.optInt("threads")} 线程 %.1f 词元/秒".format(r.optDouble("tokPerSec"))
         }
-        return parts.joinToString("，") + (j.optInt("best").takeIf { it > 0 }?.let { "（$it 线程最快）" } ?: "")
+        val best = j.optInt("best")
+        val bestRow = (0 until rows.length()).map { rows.getJSONObject(it) }.firstOrNull { it.optInt("threads") == best }
+        val cores = bestRow?.optString("engine")?.let { Regex("on cpu ([0-9,]+)").find(it)?.groupValues?.get(1) }
+        val prompt = bestRow?.let { r ->
+            val ms = r.optLong("promptMs")
+            if (ms > 0) "，读入原文 %.0f 词元/秒".format(r.optInt("promptTokens") * 1000.0 / ms) else ""
+        }.orEmpty()
+        return parts.joinToString("，") +
+            (if (best > 0) "（$best 线程最快" + (cores?.let { "，用 cpu $it" } ?: "") + prompt + "）" else "")
     }
 
     private fun diagText(): String {
@@ -302,7 +324,7 @@ class TranslateSettingsFragment : PreferenceFragmentCompat() {
                 appendLine("模型：${MtModels.selected(ctx).file}，已安装 ${MtModels.installed(ctx, MtModels.selected(ctx))}")
                 if (engine.isNotEmpty()) appendLine("引擎：$engine")
                 append(diagText().removeSuffix("点按复制").trim())
-                Prefs.get(ctx).mtBench?.let { appendLine(); append("测速：").append(benchSummary(JSONObject(it))) }
+                savedBench(ctx)?.let { appendLine(); append("测速：").append(benchSummary(it)) }
             }
             ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("翻译诊断", text))
             Toast.makeText(ctx, "已复制", Toast.LENGTH_SHORT).show()

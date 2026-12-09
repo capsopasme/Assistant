@@ -41,14 +41,18 @@ const char* const kAssistant = "<\xEF\xBD\x9Chy_Assistant\xEF\xBD\x9C>";
 const char* const kStop = "<\xEF\xBD\x9Chy_place\xE2\x96\x81holder\xE2\x96\x81no\xE2\x96\x81" "2\xEF\xBD\x9C>";
 
 // Recommended sampling of Hy-MT3 1.8B / 7B: temperature 0.7, top_p 0.6, top_k 20,
-// repetition_penalty 1.05. top_k runs first so the penalty only scans 20 candidates (llama.cpp's
-// penalty sampler walks the whole candidate list); the penalty only ever lowers a logit, so the
-// result is the same as penalising first except for the rare token that would enter the top 20.
+// repetition_penalty 1.05, applied as transformers / vLLM do (the model card's reference):
+//   - the repetition penalty covers every token of the sequence, the prompt included (HF penalises
+//     all of input_ids), so the prompt tokens are fed to the sampler before generating;
+//   - temperature comes before top_p: the nucleus is taken from the sharpened distribution.
+// top_k runs first so the penalty only scans 20 candidates (llama.cpp's penalty sampler walks the
+// whole candidate list); the penalty only ever lowers a logit by 5 %, so a token outside the top 20
+// could only enter if 20 better ones were all pushed below it: the same tokens as penalising first.
+// Greedy decoding keeps the penalty too, as transformers does with do_sample=False.
 constexpr int kTopK = 20;
 constexpr float kTopP = 0.6f;
 constexpr float kTemp = 0.7f;
 constexpr float kRepeat = 1.05f;
-constexpr int kRepeatLastN = 64;
 constexpr uint32_t kSeed = 0x6d74u;  // fixed: the same input gives the same output
 
 struct Lang {
@@ -161,26 +165,26 @@ Engine::~Engine() {
 
 std::vector<int> Engine::pick_cpus(int n_threads) {
     const int n = std::max(1, (int)sysconf(_SC_NPROCESSORS_CONF));
-    cpu_set_t allowed;
-    CPU_ZERO(&allowed);
-    bool have_allowed = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
-
-    std::map<long, std::vector<int>> by_freq;  // max frequency -> cores
+    std::map<long, std::vector<int>> by_freq;  // max frequency -> cores (topology, not affinity)
     for (int i = 0; i < n && i < CPU_SETSIZE; i++) {
-        if (have_allowed && !CPU_ISSET(i, &allowed)) continue;
         long f = 0;
         std::ifstream in("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq");
         if (in) in >> f;
         by_freq[f].push_back(i);
     }
+    if (by_freq.size() <= 1 || by_freq.count(0)) {
+        // one cluster, or no cpufreq (host / container): the first cores this process may use
+        cpu_set_t allowed;
+        CPU_ZERO(&allowed);
+        const bool have_allowed = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
+        std::vector<int> all;
+        for (int i = 0; i < n && i < CPU_SETSIZE && (int)all.size() < n_threads; i++)
+            if (!have_allowed || CPU_ISSET(i, &allowed)) all.push_back(i);
+        return all;
+    }
     std::vector<int> all;
     for (auto& [f, v] : by_freq) all.insert(all.end(), v.begin(), v.end());
     std::sort(all.begin(), all.end());
-    if (by_freq.size() <= 1 || by_freq.count(0)) {
-        // one cluster, or no cpufreq (host / container): any cores
-        if ((int)all.size() > n_threads) all.resize(n_threads);
-        return all;
-    }
     // drop the slowest cluster (efficiency cores) and a small top cluster (the prime core: it
     // burns the most power per token and is where foreground UI work goes); pick the largest
     // cluster of the rest, highest frequency on ties
@@ -207,20 +211,21 @@ bool Engine::abort_cb(void* data) {
 }
 
 bool Engine::aborted() const {
-    if (cancel_.load(std::memory_order_relaxed)) return true;
+    if (abort_.load(std::memory_order_relaxed)) return true;
+    if (cur_id_ != 0 && cancel_id_.load(std::memory_order_relaxed) == cur_id_) return true;
     return deadline_ns_ != 0 && now_ns() > deadline_ns_;
 }
 
 bool Engine::load(const std::string& path) {
     error_.clear();
-    cancel_.store(false);
     take_last_log_error();
     if (model_) {
         error_ = "already loaded";
         return false;
     }
 
-    // compute threads inherit the nice value of the thread that creates them (this one)
+    // compute threads inherit the nice value of the thread that creates them (this one, which also
+    // runs every request: PRIO_PROCESS with pid 0 is this thread on Linux)
     if (cfg_.nice != 0) setpriority(PRIO_PROCESS, 0, cfg_.nice);
 
     llama_model_params mp = llama_model_default_params();
@@ -228,11 +233,11 @@ bool Engine::load(const std::string& path) {
     mp.load_mode = LLAMA_LOAD_MODE_MMAP;  // weights stay file-backed (page cache), never anonymous
     mp.use_extra_bufts = false;           // no CPU repacking: it would copy the weights into RAM
     mp.check_tensors = false;
-    mp.progress_callback = [](float, void* d) { return !static_cast<Engine*>(d)->cancel_.load(); };
+    mp.progress_callback = [](float, void* d) { return !static_cast<Engine*>(d)->abort_.load(); };
     mp.progress_callback_user_data = this;
     model_ = llama_model_load_from_file(path.c_str(), mp);
     if (!model_) {
-        error_ = cancel_.load() ? "cancelled" : "cannot load model: " + take_last_log_error();
+        error_ = abort_.load() ? "cancelled" : "cannot load model: " + take_last_log_error();
         return false;
     }
     vocab_ = llama_model_get_vocab(model_);
@@ -286,17 +291,19 @@ bool Engine::load(const std::string& path) {
     llama_attach_threadpool(ctx_, pool_, pool_);
 
     const int n_vocab = llama_vocab_n_tokens(vocab_);
+    // the penalty window is the whole context: every prompt and generated token, as in transformers
+    const int window = (int)llama_n_ctx(ctx_);
     llama_sampler_chain_params sp = llama_sampler_chain_default_params();
     sp.no_perf = true;
     sampler_ = llama_sampler_chain_init(sp);
     llama_sampler_chain_add(sampler_, llama_sampler_init_top_k(kTopK));
-    llama_sampler_chain_add(sampler_, llama_sampler_init_penalties(n_vocab, kRepeatLastN, kRepeat, 0.0f, 0.0f));
-    llama_sampler_chain_add(sampler_, llama_sampler_init_top_p(kTopP, 1));
+    llama_sampler_chain_add(sampler_, llama_sampler_init_penalties(n_vocab, window, kRepeat, 0.0f, 0.0f));
     llama_sampler_chain_add(sampler_, llama_sampler_init_temp(kTemp));
+    llama_sampler_chain_add(sampler_, llama_sampler_init_top_p(kTopP, 1));
     llama_sampler_chain_add(sampler_, llama_sampler_init_dist(kSeed));
     greedy_ = llama_sampler_chain_init(sp);
     llama_sampler_chain_add(greedy_, llama_sampler_init_top_k(kTopK));
-    llama_sampler_chain_add(greedy_, llama_sampler_init_penalties(n_vocab, kRepeatLastN, kRepeat, 0.0f, 0.0f));
+    llama_sampler_chain_add(greedy_, llama_sampler_init_penalties(n_vocab, window, kRepeat, 0.0f, 0.0f));
     llama_sampler_chain_add(greedy_, llama_sampler_init_greedy());
 
     if (cfg_.warmup) {
@@ -305,7 +312,7 @@ bool Engine::load(const std::string& path) {
         int32_t t = tok_bos_;
         bool ok = decode(&t, 1);
         llama_memory_clear(llama_get_memory(ctx_), true);
-        if (!ok && cancel_.load()) {
+        if (!ok && abort_.load()) {
             pause_threads();
             error_ = "cancelled";
             return false;
@@ -324,6 +331,18 @@ void Engine::pause_threads() {
 void Engine::clear_cache() {
     if (ctx_) llama_memory_clear(llama_get_memory(ctx_), true);
     cached_.clear();
+}
+
+void Engine::append_piece(int32_t tok, std::string& out) const {
+    char piece[256];
+    int n = llama_token_to_piece(vocab_, tok, piece, sizeof(piece), 0, false);
+    if (n >= 0) {
+        out.append(piece, n);
+        return;
+    }
+    std::string big(-n, '\0');  // a token longer than 256 bytes
+    n = llama_token_to_piece(vocab_, tok, big.data(), (int32_t)big.size(), 0, false);
+    if (n > 0) out.append(big.data(), n);
 }
 
 bool Engine::tokenize_special(const char* text, int& out) {
@@ -391,13 +410,28 @@ std::string Engine::build_prompt(const Request& r) {
 
 Result Engine::translate(const Request& req, const PartialFn& partial, int partial_interval_ms) {
     Result res;
-    cancel_.store(false, std::memory_order_relaxed);
     if (!ctx_) {
         res.error = "not loaded";
         return res;
     }
+    cur_id_ = req.id;
     const int64_t t0 = now_ns();
     deadline_ns_ = req.timeout_ms > 0 ? t0 + (int64_t)req.timeout_ms * 1000000 : 0;
+    auto abort_status = [&] {
+        const bool cancelled = abort_.load() || (cur_id_ != 0 && cancel_id_.load() == cur_id_);
+        return cancelled ? Status::cancelled : Status::timeout;
+    };
+    auto finish = [&](Status st) {
+        res.status = st;
+        if (st == Status::cancelled) res.error = "cancelled";
+        if (st == Status::timeout) res.error = "timeout";
+        pause_threads();
+        deadline_ns_ = 0;
+        cur_id_ = 0;
+        return res;
+    };
+    // cancelled before it started (the cancel came first): nothing evaluated, the cache stays
+    if (aborted()) return finish(abort_status());
 
     std::vector<int32_t> prompt = build_tokens(build_prompt(req));
     const int src_tokens = (int)tokenize_text(req.text).size();
@@ -406,9 +440,8 @@ Result Engine::translate(const Request& req, const PartialFn& partial, int parti
     // a translation is rarely longer than ~2x the source in tokens (zh->en is ~1.3x)
     int budget = req.max_tokens > 0 ? req.max_tokens : std::min(4096, 2 * src_tokens + 32);
     if ((int)prompt.size() + 16 > n_ctx) {
-        res.status = Status::too_long;
         res.error = "text too long for the context (" + std::to_string(prompt.size()) + " tokens)";
-        return res;
+        return finish(Status::too_long);
     }
     budget = std::min(budget, n_ctx - (int)prompt.size() - 1);
 
@@ -428,35 +461,31 @@ Result Engine::translate(const Request& req, const PartialFn& partial, int parti
     }
     res.reused_tokens = (int)keep;
 
-    auto fail = [&](Status st) {
-        // the cache may hold part of an aborted batch: start clean next time
+    // stopped inside llama_decode: the cache may hold part of the batch, so start clean next time
+    auto fail_in_decode = [&](Status st) {
         llama_memory_clear(mem, true);
         cached_.clear();
-        res.status = st;
-        if (st == Status::cancelled) res.error = "cancelled";
-        if (st == Status::timeout) res.error = "timeout";
-        pause_threads();
-        deadline_ns_ = 0;
-        return res;
+        return finish(st);
     };
-    auto abort_status = [&] { return cancel_.load() ? Status::cancelled : Status::timeout; };
 
     if (!decode(prompt.data() + keep, (int)(prompt.size() - keep))) {
-        return fail(aborted() ? abort_status() : Status::error);
+        return fail_in_decode(aborted() ? abort_status() : Status::error);
     }
     cached_ = prompt;
     res.prompt_ms = ms_since(t0);
 
     llama_sampler* smp = req.greedy ? greedy_ : sampler_;
     llama_sampler_reset(smp);  // also re-seeds the RNG: same input, same output
+    // the repetition penalty sees the prompt too (transformers penalises all of input_ids)
+    for (int32_t t : prompt) llama_sampler_accept(smp, t);
 
     const int64_t tg = now_ns();
     std::vector<int32_t> out;
     std::string bytes;
     int64_t last_partial = tg;
-    char piece[256];
     for (;;) {
-        if (aborted()) return fail(abort_status());
+        // between two decodes the cache matches cached_: a stop here keeps it for the next request
+        if (aborted()) return finish(abort_status());
         const int32_t tok = llama_sampler_sample(smp, ctx_, -1);
         if (tok == tok_stop_ || llama_vocab_is_eog(vocab_, tok)) {
             res.stopped_by_eos = true;
@@ -464,10 +493,8 @@ Result Engine::translate(const Request& req, const PartialFn& partial, int parti
         }
         if (tok == tok_user_ || tok == tok_assistant_ || tok == tok_bos_) break;  // template leak
         out.push_back(tok);
-        int32_t t = tok;
-        if (!decode(&t, 1)) return fail(aborted() ? abort_status() : Status::error);
-        cached_.push_back(tok);
 
+        // decide whether this token ends the output before paying for its decode (~70 ms)
         int cut = loop_cut(out, src_tokens + 8);
         if (cut > 0) {
             out.resize(out.size() - cut);
@@ -477,39 +504,31 @@ Result Engine::translate(const Request& req, const PartialFn& partial, int parti
         if ((int)out.size() >= budget) break;
 
         if (partial) {
-            int n = llama_token_to_piece(vocab_, tok, piece, sizeof(piece), 0, false);
-            if (n > 0) bytes.append(piece, n);
+            append_piece(tok, bytes);
             const int64_t now = now_ns();
             if (now - last_partial >= (int64_t)partial_interval_ms * 1000000) {
                 last_partial = now;
                 size_t ok = utf8_complete_prefix(bytes);
-                if (ok > 0) partial(bytes.substr(0, ok));
+                size_t b = bytes.find_first_not_of(" \t\r\n");
+                if (b != std::string::npos && b < ok) partial(utf8_sanitize(bytes.substr(b, ok - b)));
             }
         }
+
+        int32_t t = tok;
+        if (!decode(&t, 1)) return fail_in_decode(aborted() ? abort_status() : Status::error);
+        cached_.push_back(tok);
     }
     res.gen_ms = ms_since(tg);
     res.gen_tokens = (int)out.size();
 
     std::string text;
-    for (int32_t t : out) {
-        int n = llama_token_to_piece(vocab_, t, piece, sizeof(piece), 0, false);
-        if (n < 0) {
-            std::string big(-n, '\0');
-            n = llama_token_to_piece(vocab_, t, big.data(), (int32_t)big.size(), 0, false);
-            if (n > 0) text.append(big.data(), n);
-        } else {
-            text.append(piece, n);
-        }
-    }
+    for (int32_t t : out) append_piece(t, text);
     // the decoded tail can end inside a multi-byte character when the output was cut
     text.resize(utf8_complete_prefix(text));
     size_t b = text.find_first_not_of(" \t\r\n");
     size_t e = text.find_last_not_of(" \t\r\n");
     res.text = b == std::string::npos ? std::string() : utf8_sanitize(text.substr(b, e - b + 1));
-    res.status = Status::ok;
-    pause_threads();
-    deadline_ns_ = 0;
-    return res;
+    return finish(Status::ok);
 }
 
 std::string Engine::describe() const {

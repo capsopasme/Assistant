@@ -1,8 +1,9 @@
 // Offline translation engine: Hy-MT3 (HunYuan dense) GGUF on llama.cpp, CPU only.
 //
-// One engine = one model + one context, used by one thread at a time (the :translate process runs
-// every request on a single worker thread). cancel() is the only call that may come from another
-// thread. Nothing here writes to disk.
+// One engine = one model + one context, used by one thread: load() and every translate() must run
+// on the same thread (the :translate process has one worker thread for it), because the compute
+// threads take that thread's nice value and ggml pins that thread to the chosen cores. cancel() and
+// abort() are the only calls that may come from another thread. Nothing here writes to disk.
 #pragma once
 
 #include <atomic>
@@ -22,9 +23,12 @@ namespace mt {
 struct Config {
     int n_threads = 4;          // compute threads (the caller's thread is one of them)
     std::vector<int> cpus;      // allowed cores; empty = the mid cluster, see pick_cpus()
-    int n_ctx = 1024;           // tokens of KV cache (prompt + translation); Hy-MT3 needs ~32 KB each
+    int n_ctx = 1024;           // tokens of KV cache (prompt + translation): 64 KiB each for Hy-MT3 1.8B
+                                // (32 layers x K+V x 4 KV heads x 128 x f16), 64 MiB in all
     int n_batch = 256;          // prompt tokens per decode call
-    int nice = 4;               // nice of the compute threads (0 = unchanged); never the background cgroup
+    int nice = 0;               // set on the loading thread before the compute threads are created
+                                // (they inherit it); 0 = leave it. ggml_barrier spins, so every compute
+                                // thread must have the same priority, or the others burn power waiting
     bool warmup = true;         // touch every weight page once at load, so the first request is not slow
 };
 
@@ -33,6 +37,7 @@ struct Request {
     std::string target;         // target language code: zh en ja ko yue zh-Hant ...
     std::string source;         // source language code if known ("" = unknown)
     std::string context;        // previous sentences as background ("" = none)
+    uint64_t id = 0;            // for cancel(id); 0 = only abort() and the timeout stop it
     bool greedy = false;        // greedy decoding instead of the recommended sampling
     int timeout_ms = 15000;     // whole request, prompt included (0 = none)
     int max_tokens = 0;         // 0 = from the source length
@@ -64,15 +69,19 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     // Loads the model (mmap, no repacking: the weights stay in the page cache, not in anonymous memory).
-    // Cancellable with cancel(). Returns false with error() set.
+    // Stopped by abort() only. Returns false with error() set.
     bool load(const std::string& path);
     bool loaded() const { return ctx_ != nullptr; }
     const std::string& error() const { return error_; }
 
     Result translate(const Request& req, const PartialFn& partial = nullptr, int partial_interval_ms = 150);
 
-    // From any thread: aborts the running load / translation as soon as possible.
-    void cancel() { cancel_.store(true, std::memory_order_relaxed); }
+    // From any thread: stops request `id`, whether it is running now or has not started yet (it then
+    // returns "cancelled" at once). Only the latest id is remembered: a client runs one request at a
+    // time and only ever cancels that one. A load is not stopped: the next request needs the model.
+    void cancel(uint64_t id) { cancel_id_.store(id, std::memory_order_relaxed); }
+    // From any thread: stops the load and every translation for good (the engine is being released).
+    void abort() { abort_.store(true, std::memory_order_relaxed); }
 
     // Drops the cached prompt (KV cache); the next request evaluates its prompt from scratch.
     void clear_cache();
@@ -82,8 +91,11 @@ public:
     // Display name of a language in the prompt's language.
     static std::string lang_name(const std::string& code, bool chinese_prompt);
 
-    // Cores to use: the cores with the most common non-top max frequency (on SM8550 the
-    // A715/A710 "mid" cluster cpu3-6), intersected with the cores this process may run on.
+    // Cores to use, from the CPU topology (max frequency per core): the largest cluster that is
+    // neither the slowest nor a small top one (on SM8550 the A715/A710 "mid" cluster cpu3-6). The
+    // process's current affinity is not used: it is only its cgroup's at load time (a background
+    // cpuset would pin the engine to the efficiency cores for good), and ggml re-applies the mask
+    // whenever the paused pool resumes, so it takes effect once the cgroup allows those cores.
     static std::vector<int> pick_cpus(int n_threads);
 
     const Config& config() const { return cfg_; }
@@ -96,6 +108,7 @@ private:
     bool decode(int32_t* tokens, int n);
     bool aborted() const;
     void pause_threads();
+    void append_piece(int32_t tok, std::string& out) const;
 
     static bool abort_cb(void* data);
 
@@ -110,7 +123,9 @@ private:
     int32_t tok_bos_ = -1, tok_user_ = -1, tok_assistant_ = -1, tok_stop_ = -1;
     std::vector<int32_t> cached_;   // tokens whose K/V are in the cache, in order (sequence 0)
 
-    std::atomic<bool> cancel_{false};
+    std::atomic<uint64_t> cancel_id_{0};
+    std::atomic<bool> abort_{false};
+    uint64_t cur_id_ = 0;           // id of the running request (worker thread only)
     int64_t deadline_ns_ = 0;       // steady clock; 0 = none
     std::string error_;
 };

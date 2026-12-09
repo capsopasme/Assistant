@@ -12,21 +12,24 @@ object MtNative {
 
     /** an engine (nothing loaded yet); cpus null = the mid cluster */
     external fun create(threads: Int, cpus: IntArray?, nCtx: Int, warmup: Boolean): Long
-    /** null on success, else the reason; [cancel] aborts it */
+    /** null on success, else the reason; only [abort] stops it */
     external fun load(handle: Long, path: String): String?
 
     /**
-     * Null unless it succeeded ([lastError] then says why). [stats] (8 longs): status (see
+     * Must run on the thread that called [load]. Null unless it succeeded ([lastError] then says why). [stats] (8 longs): status (see
      * [STATUS_OK]...), prompt tokens, reused tokens, generated tokens, prompt ms, generation ms,
      * stopped by EOS, loop cut.
      */
     external fun translate(
-        handle: Long, text: String, target: String, source: String, context: String,
+        handle: Long, id: Long, text: String, target: String, source: String, context: String,
         greedy: Boolean, timeoutMs: Int, listener: PartialListener?, partialMs: Int, stats: LongArray?,
     ): String?
 
     external fun lastError(): String?
-    external fun cancel(handle: Long)
+    /** from any thread: stops request [id] (running, or the next to start with that id) */
+    external fun cancel(handle: Long, id: Long)
+    /** from any thread: stops the load and every request for good (the engine is being released) */
+    external fun abort(handle: Long)
     external fun clearCache(handle: Long)
     external fun describe(handle: Long): String
     external fun destroy(handle: Long)

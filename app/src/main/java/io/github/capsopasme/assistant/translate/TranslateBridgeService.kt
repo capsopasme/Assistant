@@ -102,7 +102,14 @@ class TranslateBridgeService : Service() {
         val reason = unavailable(prefs)
         if (reason != null || text.isBlank()) {
             reply(to, P.EVT_RESULT, id) {
-                putString(P.KEY_STATUS, if (!prefs.mtBridge) P.STATUS_DISABLED else if (text.isBlank()) "ok" else P.STATUS_NO_MODEL)
+                putString(
+                    P.KEY_STATUS,
+                    when {
+                        reason == null -> "ok"  // blank text: nothing to translate
+                        !prefs.mtBridge || TranslateEngine.disabled(this@TranslateBridgeService) -> P.STATUS_DISABLED
+                        else -> P.STATUS_NO_MODEL
+                    },
+                )
                 putString(P.KEY_TEXT, "")
                 putString(P.KEY_MESSAGE, reason.orEmpty())
             }

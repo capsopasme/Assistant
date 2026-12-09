@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Runs the root audio capture ([io.github.capsopasme.assistant.root.CaptureTool]) in a `su`
  * process of its own and hands its 16 kHz mono PCM to [onAudio] on the main thread, in 100 ms
- * chunks. [stop] closes its stdin, which ends it (it also ends by itself if this process dies).
+ * chunks. [stop] closes its stdin, which ends it (it also ends by itself if this process dies:
+ * the pipe closes). Root's process can't be killed from here, so that EOF is the way to end it.
  *
  * One instance per run; callbacks only while it is the running one.
  */
@@ -46,11 +47,16 @@ class CaptureSource(
             close(p)
             return
         }
-        // no answer at all within a few seconds: a hung start-up (the read below can't be cancelled)
+        // no answer at all within a few seconds: a hung start-up. The process is root's, so killing
+        // it may not work: EOF on its stdin makes the tool end itself (it watches stdin from the
+        // start), which also ends the read below.
         val watchdog = Thread {
             try {
                 Thread.sleep(HANDSHAKE_TIMEOUT_MS)
-                if (!started) p.destroyForcibly()
+                if (!started) {
+                    runCatching { p.outputStream.close() }
+                    p.destroyForcibly()
+                }
             } catch (_: InterruptedException) {
             }
         }.apply { isDaemon = true; start() }

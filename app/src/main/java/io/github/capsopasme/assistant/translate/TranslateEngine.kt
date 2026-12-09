@@ -13,6 +13,8 @@ import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import io.github.capsopasme.assistant.util.Prefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -77,8 +79,11 @@ object TranslateEngine {
         val text: String, val target: String, val source: String, val context: String,
         val priority: Priority, val timeoutMs: Int, val onPartial: ((String) -> Unit)?, val threads: Int,
     ) {
-        val seq = nextSeq++
+        /** order in the queue, and the id the process knows the request by (cancel) */
+        val seq = nextSeq.incrementAndGet()
         val done = CompletableDeferred<Result>()
+        /** cancelled while it was loading the model or on its way to the process */
+        @Volatile var cancelled = false
     }
 
     private val worker = Dispatchers.IO.limitedParallelism(1)
@@ -86,7 +91,7 @@ object TranslateEngine {
     private val lock = Any()
     private val queue = ArrayList<Request>()  // guarded by lock
     private var running: Request? = null      // guarded by lock
-    private var nextSeq = 0L
+    private val nextSeq = AtomicLong()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
 
@@ -99,8 +104,10 @@ object TranslateEngine {
     @Volatile private var servicePid = 0
     @Volatile private var killing = false
     private var releaseJob: Job? = null  // worker only
-    @Volatile private var holds = 0
+    private val holds = AtomicInteger()
     private var app: Context? = null
+    private val deathLock = Any()
+    private var lastCountedPid = 0  // guarded by deathLock: one crash counted once
 
     /** the last finished request, load time, process deaths: for the settings and diagnostics */
     @Volatile var last: Result? = null
@@ -179,22 +186,24 @@ object TranslateEngine {
         }
     }
 
+    /** under lock. A oneway call: never waits for the process, whatever state it is in. */
     private fun cancelRunning() {
+        val r = running ?: return
+        r.cancelled = true
         val s = service ?: return
-        runCatching { s.cancel() }
+        runCatching { s.cancel(r.seq) }
     }
 
     /** keeps the model loaded (captions on); [release] lets it go again */
     fun hold(context: Context) {
         val ctx = context.applicationContext
-        holds++
+        holds.incrementAndGet()
         start(ctx)
         scope.launch { releaseJob?.cancel() }
     }
 
     fun release(context: Context) {
-        holds = (holds - 1).coerceAtLeast(0)
-        if (holds == 0) scheduleRelease(context.applicationContext, 15_000L)
+        if (holds.updateAndGet { (it - 1).coerceAtLeast(0) } == 0) scheduleRelease(context.applicationContext, 15_000L)
     }
 
     /** starts the process and maps the model in the background (keyboard: the 中→英 button was turned on) */
@@ -205,7 +214,7 @@ object TranslateEngine {
         scope.launch {
             releaseJob?.cancel()
             runCatching { ensureLoaded(ctx, 0) }.onFailure { Log.w(TAG, "preload failed: ${it.message}") }
-            if (holds == 0) scheduleRelease(ctx, Prefs.get(ctx).mtKeepMs)
+            if (holds.get() == 0) scheduleRelease(ctx, Prefs.get(ctx).mtKeepMs)
         }
     }
 
@@ -225,9 +234,11 @@ object TranslateEngine {
             app = ctx
             ctx.registerComponentCallbacks(object : ComponentCallbacks2 {
                 override fun onTrimMemory(level: Int) {
-                    // the system is short of memory: let the model go now unless captions need it
-                    @Suppress("DEPRECATION")
-                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL && holds == 0) scheduleRelease(ctx, 0)
+                    // The app went into the background (cached) list: let the model go now unless
+                    // captions need it. Not on TRIM_MEMORY_UI_HIDDEN (20): that only means the
+                    // assistant's own screen was closed, and since Android 14 these two are the
+                    // only levels delivered (a ">= RUNNING_CRITICAL (15)" test fired on every close).
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && holds.get() == 0) scheduleRelease(ctx, 0)
                 }
 
                 override fun onConfigurationChanged(newConfig: Configuration) = Unit
@@ -264,15 +275,17 @@ object TranslateEngine {
             }
             if (res.status != "dropped" && res.status != "cancelled") last = res
             req.done.complete(res)
-            if (holds == 0) synchronized(lock) { if (queue.isEmpty()) scheduleRelease(ctx, Prefs.get(ctx).mtKeepMs) }
+            if (holds.get() == 0) synchronized(lock) { if (queue.isEmpty()) scheduleRelease(ctx, Prefs.get(ctx).mtKeepMs) }
         }
     }
 
     private suspend fun run(ctx: Context, req: Request): Result {
-        if (req.done.isCompleted) return Result("cancelled", "", "")
+        if (req.done.isCompleted || req.cancelled) return Result("cancelled", "", "")
         val t0 = SystemClock.elapsedRealtime()
+        // a cancel does not stop the load: the request that took over needs the same model
         val s = ensureLoaded(ctx, req.threads)
         val loadMs = SystemClock.elapsedRealtime() - t0
+        if (req.cancelled) return Result("cancelled", "", "", loadMs = loadMs)
         val partial = req.onPartial?.let { cb ->
             object : ITranslatePartial.Stub() {
                 override fun onPartial(text: String) = cb(text)
@@ -280,7 +293,7 @@ object TranslateEngine {
         }
         val greedy = Prefs.get(ctx).mtGreedy
         val json = guarded(req.timeoutMs + GRACE_MS) {
-            s.translate(req.text, req.target, req.source, req.context, greedy, req.timeoutMs, partial)
+            s.translate(req.seq, req.text, req.target, req.source, req.context, greedy, req.timeoutMs, partial)
         } ?: return Result("timeout", "", "翻译卡住，已重启翻译进程")
         val j = JSONObject(json.value)
         return Result(
@@ -312,10 +325,14 @@ object TranslateEngine {
         throw IllegalStateException("翻译进程意外退出，请重试", e)
     }
 
-    private fun killProcess() {
+    private suspend fun killProcess() {
         val pid = servicePid
         killing = true
         if (pid > 0 && pid != Process.myPid()) Process.killProcess(pid)
+        lastExit = stamp(System.currentTimeMillis()) + " 原生调用卡住，已由看门狗结束"
+        // unbind too: a binding with BIND_AUTO_CREATE would have the system start an empty process
+        // again at once; the next request binds anew
+        app?.let { ctx -> withContext(Dispatchers.Main) { unbind(ctx) } }
         service = null
         loadedKey = null
         loaded = false
@@ -354,16 +371,22 @@ object TranslateEngine {
     private suspend fun bindWait(ctx: Context): ITranslateService = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { cont ->
             val conn = object : ServiceConnection {
+                private var current: IBinder? = null
+                private var pid = 0
+
                 override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                     val s = ITranslateService.Stub.asInterface(binder)
+                    val p = runCatching { s.pid() }.getOrDefault(0)
+                    current = binder
+                    pid = p
                     service = s
                     killing = false
-                    servicePid = runCatching { s.pid() }.getOrDefault(0)
-                    runCatching { binder?.linkToDeath({ onDied(ctx) }, 0) }
+                    servicePid = p
+                    runCatching { binder?.linkToDeath({ onDied(ctx, binder, p) }, 0) }
                     if (cont.isActive) cont.resume(s)
                 }
 
-                override fun onServiceDisconnected(name: ComponentName?) = onDied(ctx)
+                override fun onServiceDisconnected(name: ComponentName?) = onDied(ctx, current, pid)
             }
             connection = conn
             val ok = ctx.bindService(
@@ -374,27 +397,49 @@ object TranslateEngine {
         }
     }
 
-    private fun onDied(ctx: Context) {
-        if (service == null && !loaded) return
-        service = null
-        loadedKey = null
-        loaded = false
+    /**
+     * The process behind [dead] is gone (death notice on a binder thread, or onServiceDisconnected
+     * on the main thread: both come for one death, whichever is first handles it). A death of an
+     * older process, after an unbind or a restart, is not the current service's and changes nothing.
+     */
+    private fun onDied(ctx: Context, dead: IBinder?, pid: Int) {
+        synchronized(deathLock) {
+            val s = service ?: return
+            if (dead == null || s.asBinder() !== dead) return
+            service = null
+            loadedKey = null
+            loaded = false
+        }
         val intentional = killing
         killing = false
-        val info = exitInfo(ctx)
-        lastExit = info?.let { describeExit(it) }
-        Log.w(TAG, "translation process gone: $lastExit")
-        if (!intentional && info != null && isCrash(info)) {
+        calls.launch { recordExit(ctx, pid, intentional) }
+    }
+
+    /** reads why process [pid] ended (its own record, not the newest of any process) and counts crashes */
+    private suspend fun recordExit(ctx: Context, pid: Int, intentional: Boolean) {
+        var info: ApplicationExitInfo? = null
+        // the system writes the record a moment after the death notice arrives
+        for (i in 0 until 6) {
+            info = exitInfo(ctx, pid)
+            if (info != null) break
+            delay(250L * (i + 1))
+        }
+        if (!intentional) lastExit = info?.let { describeExit(it) } ?: (stamp(System.currentTimeMillis()) + " 退出（系统没有记录原因）")
+        Log.w(TAG, "translation process $pid gone: $lastExit")
+        if (intentional || info == null || !isCrash(info)) return
+        synchronized(deathLock) {
+            if (pid == lastCountedPid) return
+            lastCountedPid = pid
             val now = System.currentTimeMillis()
             val list = (crashTimes(ctx).filter { now - it < CRASH_WINDOW_MS } + now).takeLast(CRASH_LIMIT)
             Prefs.get(ctx).mtCrashes = list.joinToString(",")
         }
     }
 
-    private fun exitInfo(ctx: Context): ApplicationExitInfo? = runCatching {
+    private fun exitInfo(ctx: Context, pid: Int): ApplicationExitInfo? = if (pid <= 0) null else runCatching {
         ctx.getSystemService(ActivityManager::class.java)
-            .getHistoricalProcessExitReasons(ctx.packageName, 0, 8)
-            .firstOrNull { it.processName.endsWith(":translate") }
+            .getHistoricalProcessExitReasons(ctx.packageName, pid, 1)
+            .firstOrNull { it.pid == pid && it.processName.endsWith(":translate") }
     }.getOrNull()
 
     private fun isCrash(i: ApplicationExitInfo) = when (i.reason) {
@@ -412,9 +457,10 @@ object TranslateEngine {
             ApplicationExitInfo.REASON_EXIT_SELF -> "正常退出"
             else -> "原因 ${i.reason}"
         }
-        val t = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(i.timestamp))
-        return "$t $r" + (i.description?.let { "：$it" } ?: "")
+        return "${stamp(i.timestamp)} $r" + (i.description?.let { "：$it" } ?: "")
     }
+
+    private fun stamp(t: Long) = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(t))
 
     private fun unbind(ctx: Context) {
         connection?.let { runCatching { ctx.unbindService(it) } }
@@ -429,7 +475,7 @@ object TranslateEngine {
             releaseJob?.cancel()
             releaseJob = scope.launch {
                 delay(afterMs)
-                if (holds > 0 || synchronized(lock) { queue.isNotEmpty() || running != null }) return@launch
+                if (holds.get() > 0 || synchronized(lock) { queue.isNotEmpty() || running != null }) return@launch
                 runCatching { service?.release() }
                 withContext(Dispatchers.Main) { unbind(ctx) }
                 Log.i(TAG, "model released, translation process unbound")
@@ -439,10 +485,13 @@ object TranslateEngine {
 
     /**
      * Speed with 2, 3 and 4 threads on the same sentences (zh→en and en→zh), after a warm-up per
-     * setting; the model is reloaded for each. JSON {"rows": [{"threads", "tokPerSec", "ms"}], "best"}.
+     * setting; the model is reloaded for each. JSON {"model", "rows": [{"threads", "tokPerSec",
+     * "ms", "tokens", "promptMs", "promptTokens", "engine"}], "best"}; "engine" says which cores
+     * were used. Saved for the model it was measured on.
      */
     suspend fun benchmark(context: Context, onProgress: (String) -> Unit): JSONObject {
         val ctx = context.applicationContext
+        val model = MtModels.usable(ctx)?.name ?: throw NoModel()
         val rows = org.json.JSONArray()
         var best = 0
         var bestTps = 0.0
@@ -452,18 +501,25 @@ object TranslateEngine {
             if (!warm.ok) throw IllegalStateException(warm.error.ifEmpty { warm.status })
             var tokens = 0
             var ms = 0L
+            var promptTokens = 0
+            var promptMs = 0L
             for ((i, s) in BENCH.withIndex()) {
                 onProgress("$n 线程：第 ${i + 1}/${BENCH.size} 句")
                 val r = translate(ctx, s.first, s.second, s.third, threads = n)
                 if (!r.ok) throw IllegalStateException(r.error.ifEmpty { r.status })
                 tokens += r.genTokens
                 ms += r.genMs
+                promptTokens += r.promptTokens - r.reused
+                promptMs += r.promptMs
             }
             val tps = if (ms > 0) tokens * 1000.0 / ms else 0.0
-            rows.put(JSONObject().put("threads", n).put("tokPerSec", tps).put("ms", ms).put("tokens", tokens))
+            rows.put(
+                JSONObject().put("threads", n).put("tokPerSec", tps).put("ms", ms).put("tokens", tokens)
+                    .put("promptMs", promptMs).put("promptTokens", promptTokens).put("engine", describe()),
+            )
             if (tps > bestTps * 1.05) { bestTps = tps; best = n }
         }
-        val r = JSONObject().put("rows", rows).put("best", best)
+        val r = JSONObject().put("model", model).put("rows", rows).put("best", best)
         Prefs.get(ctx).mtBench = r.toString()
         return r
     }

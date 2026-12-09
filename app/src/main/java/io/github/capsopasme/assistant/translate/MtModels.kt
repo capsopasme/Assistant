@@ -92,13 +92,20 @@ object MtModels {
         val v = selected(ctx)
         val f = file(ctx, v)
         if (!installed(ctx, v)) return null
+        // asked for every caption sentence: read the header again only when the file changed
+        val key = "${f.path}/${f.length()}/${f.lastModified()}"
+        if (key == checked) return f
         val magic = runCatching { FileInputStream(f).use { s -> ByteArray(4).also { s.read(it) } } }.getOrNull()
         if (magic == null || String(magic, Charsets.US_ASCII) != "GGUF") {
             Log.w(TAG, "${f.name}: not a GGUF file any more")
             return null
         }
+        checked = key
         return f
     }
+
+    /** path/size/mtime of the last model file whose GGUF header was read */
+    @Volatile private var checked: String? = null
 
     /** bytes of a resumable partial download, 0 if none */
     fun partialBytes(ctx: Context, v: Variant) = part(ctx, v).takeIf { it.isFile }?.length() ?: 0L
@@ -111,7 +118,12 @@ object MtModels {
 
     fun cancel() {
         job?.cancel()
+        // a read blocked on the network only notices the cancel when it times out (30 s): close it
+        conn?.let { c -> scope.launch { runCatching { c.disconnect() } } }
     }
+
+    /** the download connection in use, for [cancel] */
+    @Volatile private var conn: HttpURLConnection? = null
 
     private fun freeBytes(dir: File) = runCatching { StatFs(dir.path).availableBytes }.getOrDefault(Long.MAX_VALUE)
 
@@ -175,10 +187,11 @@ object MtModels {
             setRequestProperty("User-Agent", "Assistant/1 (Android)")
             if (have > 0) setRequestProperty("Range", "bytes=$have-")
         }
+        this.conn = conn
         try {
             val code = conn.responseCode
             when {
-                code == 206 -> Unit
+                code == 206 -> checkRange(conn.getHeaderField("Content-Range"), have, v.size)
                 code == 200 -> have = 0  // the server ignored the range: from the start
                 code == 416 && have > 0 -> return  // nothing left to fetch (verified next)
                 else -> throw IOException("HTTP $code")
@@ -194,9 +207,22 @@ object MtModels {
                 }
             }
         } finally {
+            this.conn = null
             conn.disconnect()
         }
         if (p.length() != v.size) throw IOException("下载中断（${gb(p.length())} / ${gb(v.size)}），可继续")
+    }
+
+    /**
+     * A resumed download must continue exactly where the .part ends, of the same file: otherwise
+     * appending would write up to 1.9 GB that only fails the hash at the end.
+     */
+    internal fun checkRange(header: String?, have: Long, size: Long) {
+        val m = header?.let { Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)").find(it.trim()) }
+            ?: throw IOException("服务器没有说明续传位置")
+        val start = m.groupValues[1].toLong()
+        val total = m.groupValues[3].toLongOrNull()
+        if (start != have || (total != null && total != size)) throw IOException("服务器续传位置不符（$header）")
     }
 
     private suspend fun copy(input: InputStream, out: FileOutputStream, start: Long, total: Long, progress: (Long, Long) -> Unit) {
@@ -286,6 +312,7 @@ object MtModels {
                 val v = Variant.entries.firstOrNull { it.size == size }
                     ?: throw IOException(if (size > 0) "不是 Hy-MT3-1.8B 的 Q8_0 / Q4_K_M 文件（大小 ${gb(size)}）" else "无法读取文件")
                 if (installed(ctx, v)) {
+                    Prefs.get(ctx).mtModel = v.id  // the same file is here already: use it
                     _state.value = State.Done(v)
                     return@launch
                 }

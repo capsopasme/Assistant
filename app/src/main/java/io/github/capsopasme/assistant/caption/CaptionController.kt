@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Handler
@@ -35,6 +36,15 @@ import kotlinx.coroutines.withContext
  * recognizer (SenseVoice, through [VoiceInput]'s low-priority caption channel) → each finished
  * sentence translated on the phone ([TranslateEngine], caption priority) → [CaptionOverlay].
  *
+ * What is shown follows the "显示内容" setting, also when it changes while running:
+ *  - both: the original small above, the target-language text large below. The large line keeps
+ *    the latest translation until the next one arrives, so a new sentence (or what is being said
+ *    now, shown small) never wipes a translation before it could be read, and a translation that
+ *    comes late is still shown unless a newer one is already up.
+ *  - translation only: one large line with the translations (or sentences already in the target
+ *    language); no partial results are even requested from the recognizer.
+ *  - original only, or while translation is paused: one large line with what is said.
+ *
  * Power: nothing is translated that needn't be (noise, music, sentences already in the target
  * language, partial results); exact silence isn't even sent across; with the screen off
  * everything stops (capture, recognizer session, translator hold) and comes back with it. The
@@ -49,7 +59,8 @@ object CaptionController {
 
     enum class Phase { OFF, STARTING, RUNNING, PAUSED }
 
-    data class Status(val phase: Phase, val message: String = "")
+    /** [rev] only makes a new value when the description changed but phase and message did not */
+    data class Status(val phase: Phase, val message: String = "", val rev: Int = 0)
 
     private val _status = MutableStateFlow(Status(Phase.OFF))
     val status: StateFlow<Status> = _status
@@ -76,13 +87,15 @@ object CaptionController {
 
     private var retries = 0
     private var runningSince = 0L
+    private var lastTranslating: Boolean? = null  // for noticing a change of [translating]
+    private var sessionPartial = true  // the recognizer session sends partial results
 
-    // what is on screen
-    private var seq = 0
-    private var shownSeq = 0
-    private var shownOriginal = ""
-    private var shownTranslation = ""
-    private var partialShown = false
+    // what is on screen (see render)
+    private var seq = 0               // the newest finished sentence
+    private var lineOriginal = ""     // its text
+    private var translationId = 0     // the sentence whose translation is shown (or a newer one)
+    private var translationText = ""  // that translation ("" = none)
+    private var partial = ""          // what is being said now
     private val history = ArrayDeque<String>()
     private val jobs = HashMap<Int, Job>()
 
@@ -116,7 +129,7 @@ object CaptionController {
         if (!RootShell.available()) return ActionResult(false, "双语字幕需要 root 来抓取声音：在 KernelSU 管理器里给「助手」开启超级用户")
         return withContext(Dispatchers.Main) {
             if (on) return@withContext ActionResult(true, "双语字幕已经开着")
-            begin(ctx)
+            if (!begin(ctx)) return@withContext ActionResult(false, lastError)
             val note = when {
                 prefs.captionShow == Prefs.CAPTION_ORIGINAL -> "（只显示原文）"
                 !TranslateEngine.available(ctx) -> "（还没有翻译模型，先只显示原文：在「本地翻译」里下载）"
@@ -126,7 +139,18 @@ object CaptionController {
         }
     }
 
-    private fun begin(ctx: Context) {
+    /** false if the caption bar can't be shown: nothing is started then */
+    private fun begin(ctx: Context): Boolean {
+        val shown = CaptionOverlay.show(ctx) {
+            stop(ctx, "")
+            Toast.makeText(ctx, "已关闭双语字幕", Toast.LENGTH_SHORT).show()
+        }
+        if (!shown) {
+            // capture, recognition and translation without a bar would only burn power
+            lastError = "无法显示字幕悬浮条：请允许助手「显示在其他应用的上层」和后台弹出界面"
+            _status.value = Status(Phase.OFF, lastError)
+            return false
+        }
         app = ctx
         lastError = ""
         retries = 0
@@ -134,12 +158,10 @@ object CaptionController {
         lowBattery = false
         translatorBroken = ""
         dictation = false
+        lastTranslating = null
         clearScreen()
         _status.value = Status(Phase.STARTING, "正在启动…")
-        CaptionOverlay.show(ctx) {
-            stop(ctx, "")
-            Toast.makeText(ctx, "已关闭双语字幕", Toast.LENGTH_SHORT).show()
-        }
+        Prefs.get(ctx).sp.registerOnSharedPreferenceChangeListener(prefsListener)
         runCatching {
             ContextCompat.registerReceiver(ctx, screenEvents, IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
@@ -150,6 +172,7 @@ object CaptionController {
         screenOff = ctx.getSystemService(PowerManager::class.java)?.isInteractive == false || locked(ctx)
         checkBattery()
         resume()
+        return true
     }
 
     /** turns everything off; [error] (if any) is kept for the settings page */
@@ -164,6 +187,7 @@ object CaptionController {
         cancelTranslations()
         releaseTranslator(ctx)
         runCatching { ctx.unregisterReceiver(screenEvents) }
+        Prefs.get(ctx).sp.unregisterOnSharedPreferenceChangeListener(prefsListener)
         CaptionOverlay.hide()
         clearScreen()
         app = null
@@ -201,7 +225,8 @@ object CaptionController {
         if (dictation) return
         if (translating) holdTranslator(ctx)
         _status.value = Status(Phase.STARTING, "正在启动…")
-        VoiceInput.startCaption(ctx, listener, MAX_SEGMENT_MS)
+        sessionPartial = wantPartial(ctx)
+        VoiceInput.startCaption(ctx, listener, MAX_SEGMENT_MS, sessionPartial)
         main.removeCallbacks(batteryCheck)
         main.postDelayed(batteryCheck, BATTERY_CHECK_MS)
     }
@@ -224,37 +249,29 @@ object CaptionController {
 
         override fun onPartial(text: String) {
             val ctx = app ?: return
-            if (Prefs.get(ctx).captionShow == Prefs.CAPTION_TRANSLATION && translating) return
+            if (!wantPartial(ctx)) return
             val t = TextFilter.clean(text)
-            if (t.isEmpty()) {
-                if (partialShown) {
-                    partialShown = false
-                    show(shownOriginal, shownTranslation)
-                }
-                return
-            }
-            partialShown = true
-            // the previous sentence's translation makes way for what is being said now
-            show(t, "")
+            if (t == partial) return
+            partial = t
+            render()
         }
 
         override fun onFinal(text: String, lang: String, event: String) {
             val ctx = app ?: return
-            partialShown = false
+            partial = ""
             if (SystemClockCompat.elapsed() - runningSince > STABLE_MS) retries = 0
-            val prefs = Prefs.get(ctx)
-            val target = prefs.captionTarget
+            // the model came back (downloaded again, translation re-enabled): translate again
+            if (translatorBroken.isNotEmpty() && TranslateEngine.available(ctx)) {
+                translatorBroken = ""
+                syncTranslating(ctx)
+            }
+            val target = Prefs.get(ctx).captionTarget
             val t = TextFilter.clean(text)
             when (TextFilter.caption(t, lang, event, target)) {
-                TextFilter.Caption.SKIP -> {
-                    show(shownOriginal, shownTranslation)
-                    return
-                }
-                TextFilter.Caption.ORIGINAL_ONLY -> {
-                    // already in the target language: it is its own translation
-                    line(t, t, translate = false)
-                }
-                TextFilter.Caption.TRANSLATE -> line(t, "", translate = translating, lang = lang)
+                TextFilter.Caption.SKIP -> render()
+                // already in the target language: it is its own translation
+                TextFilter.Caption.ORIGINAL_ONLY -> line(t, inTarget = true, translate = false)
+                TextFilter.Caption.TRANSLATE -> line(t, inTarget = false, translate = translating, lang = lang)
             }
         }
 
@@ -279,6 +296,8 @@ object CaptionController {
 
         override fun onError(message: String) {
             if (!on) return
+            // a pause for dictation is over too (the recognizer went away): retrying must not wait for it
+            dictation = false
             stopCapture()
             retryOrStop("识别出错：$message")
         }
@@ -340,16 +359,19 @@ object CaptionController {
 
     // --- lines -------------------------------------------------------------------------------
 
+    /** partial results are shown unless only translations are */
+    private fun wantPartial(ctx: Context) = Prefs.get(ctx).captionShow != Prefs.CAPTION_TRANSLATION
+
     /** a finished sentence: shown now, its translation filled in when it comes */
-    private fun line(original: String, translation: String, translate: Boolean, lang: String = "") {
+    private fun line(original: String, inTarget: Boolean, translate: Boolean, lang: String = "") {
         val ctx = app ?: return
         val id = ++seq
-        shownSeq = id
-        val showOriginal = Prefs.get(ctx).captionShow != Prefs.CAPTION_TRANSLATION || !translate
-        shownOriginal = if (showOriginal || translation.isEmpty()) original else ""
-        shownTranslation = translation
-        if (translation.isNotEmpty() && translation == original) shownOriginal = ""
-        show(shownOriginal, shownTranslation)
+        lineOriginal = original
+        if (inTarget) {
+            translationId = id
+            translationText = original
+        }
+        render()
         val background = if (Prefs.get(ctx).captionContext) TextFilter.background(history.toList()) else ""
         history.addLast(original)
         while (history.size > HISTORY) history.removeFirst()
@@ -362,10 +384,10 @@ object CaptionController {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: TranslateEngine.NoModel) {
-                translatorBroken = e.message.orEmpty()
+                markBroken(ctx, e.message.orEmpty())
                 null
             } catch (e: TranslateEngine.Disabled) {
-                translatorBroken = e.message.orEmpty()
+                markBroken(ctx, e.message.orEmpty())
                 null
             } catch (e: Exception) {
                 Log.w(TAG, "translate failed: ${e.message}")
@@ -373,16 +395,42 @@ object CaptionController {
             } finally {
                 jobs.remove(id)
             }
-            if (!on || id != shownSeq || partialShown) return@launch
-            if (r != null && r.ok && r.text.isNotBlank()) {
-                shownTranslation = r.text.trim()
-                // translation only: the original made way while waiting
-                if (Prefs.get(ctx).captionShow == Prefs.CAPTION_TRANSLATION) shownOriginal = ""
-                show(shownOriginal, shownTranslation)
-            } else if (shownOriginal.isEmpty()) {
-                // nothing came (dropped / timed out): show at least what was said
-                shownOriginal = original
-                show(shownOriginal, "")
+            if (on) translated(id, original, r)
+        }
+    }
+
+    private fun translated(id: Int, original: String, r: TranslateEngine.Result?) {
+        val ctx = app ?: return
+        if (id <= translationId) return  // a newer sentence's translation is up already
+        when {
+            r != null && r.ok && r.text.isNotBlank() -> {
+                translationId = id
+                translationText = r.text.trim()
+            }
+            // replaced by a newer sentence, or dictation took over: something else comes
+            r != null && (r.status == "dropped" || r.status == "cancelled") -> return
+            // the newest sentence, and no translation will come (timed out, failed): the large line
+            // must not keep an older sentence's translation under it; translation only shows the
+            // original instead of nothing
+            id == seq -> {
+                translationId = id
+                translationText = if (Prefs.get(ctx).captionShow == Prefs.CAPTION_TRANSLATION) original else ""
+            }
+            else -> return
+        }
+        render()
+    }
+
+    /** what the setting and the state say to show; see the class comment */
+    private fun render() {
+        val ctx = app ?: return
+        val mode = Prefs.get(ctx).captionShow
+        when {
+            mode == Prefs.CAPTION_ORIGINAL || !translating -> show("", partial.ifEmpty { lineOriginal })
+            mode == Prefs.CAPTION_TRANSLATION -> show("", translationText)
+            else -> {
+                val o = partial.ifEmpty { lineOriginal }
+                show(if (o == translationText) "" else o, translationText)
             }
         }
     }
@@ -393,18 +441,19 @@ object CaptionController {
         if (original.isNotEmpty() || translation.isNotEmpty()) main.postDelayed(clearRun, CLEAR_AFTER_MS)
     }
 
+    /** nothing new for a while: the bar goes (what is being said now stays) */
     private val clearRun = Runnable {
-        shownOriginal = ""
-        shownTranslation = ""
-        if (!partialShown) CaptionOverlay.render("", "")
+        lineOriginal = ""
+        translationText = ""
+        render()
     }
 
     private fun clearScreen() {
         seq++
-        shownSeq = seq
-        shownOriginal = ""
-        shownTranslation = ""
-        partialShown = false
+        translationId = seq  // translations still on their way are for what was cleared
+        lineOriginal = ""
+        translationText = ""
+        partial = ""
         history.clear()
         main.removeCallbacks(clearRun)
         CaptionOverlay.render("", "")
@@ -430,6 +479,77 @@ object CaptionController {
         TranslateEngine.release(ctx)
     }
 
+    /** no model, or translation switched off after crashes: originals only until it is back */
+    private fun markBroken(ctx: Context, why: String) {
+        if (!on || translatorBroken.isNotEmpty()) return
+        translatorBroken = why.ifEmpty { "翻译不可用" }
+        syncTranslating(ctx)
+    }
+
+    /**
+     * Brings everything in line with [translating] after it may have changed (battery, setting,
+     * model): the model held or let go (a "只显示原文" left running must not keep 1.9 GB mapped), the
+     * screen redrawn the new way, the settings page and the tile told.
+     */
+    private fun syncTranslating(ctx: Context, why: String? = null) {
+        val now = translating
+        if (now == lastTranslating) return
+        val before = lastTranslating
+        lastTranslating = now
+        if (now) {
+            if (!screenOff && !dictation && _status.value.phase != Phase.PAUSED) holdTranslator(ctx)
+        } else {
+            cancelTranslations()
+            releaseTranslator(ctx)
+        }
+        // what is up was shown the other way
+        translationId = seq
+        translationText = ""
+        render()
+        touch()
+        if (before == true && why != null) Toast.makeText(ctx, why, Toast.LENGTH_SHORT).show()
+    }
+
+    /** the description changed (the tile and the settings page draw it from the status) */
+    private fun touch() {
+        _status.value = _status.value.let { it.copy(rev = it.rev + 1) }
+    }
+
+    /** settings changed while running: applied at once */
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        main.post { onSettingChanged(key) }
+    }
+
+    private fun onSettingChanged(key: String?) {
+        val ctx = app ?: return
+        if (!on) return
+        when (key) {
+            Prefs.KEY_CAPTION_SHOW -> {
+                syncTranslating(ctx)
+                val active = !screenOff && !dictation && _status.value.phase != Phase.PAUSED
+                if (active && wantPartial(ctx) != sessionPartial) {
+                    // partial results on or off: a new recognizer session (capture goes on)
+                    partial = ""
+                    VoiceInput.stopCaption()
+                    resume()
+                }
+                render()
+                touch()
+            }
+            Prefs.KEY_CAPTION_HEAT_GUARD, Prefs.KEY_CAPTION_BATTERY_GUARD -> checkBattery()
+            Prefs.KEY_CAPTION_TARGET -> {
+                cancelTranslations()
+                translationId = seq
+                translationText = ""
+                render()
+            }
+            Prefs.KEY_MT_MODEL, Prefs.KEY_MT_CRASHES -> {
+                if (translatorBroken.isNotEmpty() && TranslateEngine.available(ctx)) translatorBroken = ""
+                syncTranslating(ctx)
+            }
+        }
+    }
+
     private val batteryCheck = Runnable {
         checkBattery()
         if (on && !screenOff && !dictation) scheduleBatteryCheck()
@@ -450,18 +570,16 @@ object CaptionController {
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         val pct = if (level < 0) 100 else level * 100 / scale
         val plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
-        val wasTranslating = translating
         hot = prefs.captionHeatGuard && (if (hot) temp > HOT_RESUME_C else temp >= HOT_PAUSE_C)
         lowBattery = prefs.captionBatteryGuard && !plugged && (if (lowBattery) pct < LOW_RESUME_PCT else pct <= LOW_PAUSE_PCT)
-        if (wasTranslating && !translating) {
-            Log.i(TAG, "translation paused: temp=$temp pct=$pct")
-            cancelTranslations()
-            releaseTranslator(ctx)
-            val why = if (hot) "手机发热（${temp}°C），暂停翻译，只显示原文" else "电量低（$pct%），暂停翻译，只显示原文"
-            Toast.makeText(ctx, why, Toast.LENGTH_SHORT).show()
-        } else if (!wasTranslating && translating && _status.value.phase == Phase.RUNNING) {
-            holdTranslator(ctx)
+        if (translatorBroken.isNotEmpty() && TranslateEngine.available(ctx)) translatorBroken = ""
+        val why = when {
+            hot -> "手机发热（${temp}°C），暂停翻译，只显示原文"
+            lowBattery -> "电量低（$pct%），暂停翻译，只显示原文"
+            else -> null
         }
+        if (why != null && lastTranslating == true) Log.i(TAG, "translation paused: temp=$temp pct=$pct")
+        syncTranslating(ctx, why)
     }
 
     /** for the tile / settings: what is going on, in a few words */
