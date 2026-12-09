@@ -18,8 +18,12 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.annotation.SuppressLint
+import android.util.Log
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
@@ -43,6 +47,10 @@ import io.github.capsopasme.assistant.action.AppIndex
 import io.github.capsopasme.assistant.action.PermissionGate
 import io.github.capsopasme.assistant.action.SwitchTarget
 import android.app.KeyguardManager
+import io.github.capsopasme.assistant.chat.ChatHistoryStore
+import io.github.capsopasme.assistant.chat.ChatMessage
+import io.github.capsopasme.assistant.chat.ChatSession
+import io.github.capsopasme.assistant.util.AppScope
 import io.github.capsopasme.assistant.llm.Agent
 import io.github.capsopasme.assistant.llm.ScreenSource
 import io.github.capsopasme.assistant.memory.MemoryCommand
@@ -74,6 +82,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import kotlin.math.abs
 
 /** What the panel needs from whatever shows it: the assistant session window, or an activity. */
 interface PanelHost {
@@ -112,6 +121,11 @@ class PanelController(
     private val input: EditText = root.findViewById(R.id.input)
     private val mic: ImageButton = root.findViewById(R.id.mic)
     private val title: TextView = root.findViewById(R.id.title)
+    private val newChat: ImageButton = root.findViewById(R.id.newChat)
+    private val historyButton: ImageButton = root.findViewById(R.id.history)
+    private val historyScroll: ScrollView = root.findViewById(R.id.historyScroll)
+    private val historyList: LinearLayout = root.findViewById(R.id.historyList)
+    private val inputRow: View = root.findViewById(R.id.inputRow)
 
     private var work: Job? = null
     private var autoCloseJob: Job? = null
@@ -142,12 +156,26 @@ class PanelController(
     private var lookedThisTime = false
     /** "麦克风已断开" was said once in this panel */
     private var micBlockedShown = false
+    /** the keyboard is on screen (window insets) */
+    private var imeVisible = false
+    /** the stored conversations are listed instead of the chat */
+    private var historyMode = false
+    private var historyJob: Job? = null
+    private var sessionJob: Job? = null
+    /** conversations listed so far (paged) */
+    private var historyLoaded = 0
+    /** what to note with the next saved round: files shared, the screen looked at (never their content) */
+    private val pendingNotes = LinkedHashSet<String>()
+    /** the microphone button's size step for the input level (changed only when the step does) */
+    private var micStep = 0
     /** the model's read_screen: the newest look becomes the conversation's screen (pinned) */
     private val screenSource: ScreenSource = { capture(pin = true) }
 
     private val partialColor by lazy { MaterialColors.getColor(input, com.google.android.material.R.attr.colorOnSurfaceVariant) }
 
     private val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+        // e.g. back from the bouncer: unlocked now, the history button may show
+        if (hasFocus && !disposed) updateButtons()
         if (hasFocus && !startedInput && !disposed) {
             startedInput = true
             beginInput()
@@ -165,9 +193,16 @@ class PanelController(
         }
         root.findViewById<View>(R.id.send).setOnClickListener { submit() }
         mic.setOnClickListener { toggleVoice() }
-        // tapping the text field means typing: stop listening, bring up the keyboard
+        newChat.setOnClickListener { startNewChat() }
+        historyButton.setOnClickListener { if (historyMode) closeHistory() else openHistory() }
+        // tapping the text field means typing: stop listening, bring up the keyboard (again, after
+        // a tap on the conversation put it away: the session window doesn't always bring it back)
         input.showSoftInputOnFocus = false
-        input.setOnClickListener { if (!keyboardMode) switchToKeyboard() }
+        input.setOnClickListener { if (!keyboardMode) switchToKeyboard() else if (!imeVisible) showKeyboard() }
+        // the first tap on the field after it lost focus takes the focus instead of clicking
+        input.setOnFocusChangeListener { _, has -> if (has && keyboardMode && !imeVisible && !disposed && !historyMode) showKeyboard() }
+        // a tap on the conversation (not on a reply's text, see addBubble) puts the keyboard away
+        onPlainTap(scroll) { onConversationTap() }
         input.setOnEditorActionListener { _, actionId, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE || enter) {
@@ -189,12 +224,15 @@ class PanelController(
         root.findViewById<ImageButton>(R.id.send).let {
             it.imageTintList = ColorStateList.valueOf(MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnPrimary))
         }
-        root.findViewById<ImageButton>(R.id.settings).let {
-            it.imageTintList = ColorStateList.valueOf(MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurfaceVariant))
+        for (id in intArrayOf(R.id.settings, R.id.newChat, R.id.history)) {
+            root.findViewById<ImageButton>(id).let {
+                it.imageTintList = ColorStateList.valueOf(MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurfaceVariant))
+            }
         }
 
         // keyboard and navigation bar: the sheet sits right above whichever is taller
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
             val bottom = maxOf(
                 insets.getInsets(WindowInsetsCompat.Type.ime()).bottom,
                 insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom,
@@ -208,6 +246,7 @@ class PanelController(
             insets
         }
         messages.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollMax() }
+        historyList.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollMax() }
         root.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         updateTitle()
@@ -231,7 +270,9 @@ class PanelController(
         val (files, text) = Inbox.take() ?: return
         autoCloseJob?.cancel()
         val names = files.map { it.name } + listOfNotNull(text?.let { "分享的文字" })
-        addBubble("📎 " + MemoryParser.short(names.joinToString("、"), 60), user = true)
+        val note = "📎 " + MemoryParser.short(names.joinToString("、"), 60)
+        addBubble(note, user = true)
+        pendingNotes += note
         setStatus("正在读取…")
         val withImages = prefs.screenImage && prefs.provider.supportsImages
         extractJob?.cancel()
@@ -255,6 +296,7 @@ class PanelController(
     fun attachScreen(content: ScreenContent) {
         agent.pinScreen(content)
         lookedThisTime = true
+        pendingNotes += "🖥 带上了屏幕内容"
         addBubble(if (content.text != null) "已带上屏幕内容（${content.text.length} 字），想问什么？" else "已带上屏幕截图，想问什么？")
     }
 
@@ -283,6 +325,7 @@ class PanelController(
         return try {
             val c = ScreenContent.from(context, shot, prefs.screenImage && prefs.provider.supportsImages)
             lookedThisTime = true
+            pendingNotes += "🖥 看了屏幕"
             if (pin) agent.pinScreen(c)
             if (c.black) addBubble("这个页面禁止截屏（例如密码、支付页面），看不到内容", error = true)
             c
@@ -334,7 +377,8 @@ class PanelController(
     fun onShown() {
         Marks.write(context, Marks.PANEL)
         autoCloseJob?.cancel()
-        updateTitle()
+        if (!historyMode) updateTitle()
+        updateButtons()
         card.translationY = dp(48).toFloat()
         card.alpha = 0f
         card.animate().translationY(0f).alpha(1f).setDuration(200).setInterpolator(DecelerateInterpolator(1.6f)).start()
@@ -353,6 +397,8 @@ class PanelController(
         disposed = true
         work?.cancel()
         autoCloseJob?.cancel()
+        historyJob?.cancel()
+        sessionJob?.cancel()
         runCatching { root.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener) }
         VoiceInput.cancel()
         listeningEnded()
@@ -374,6 +420,8 @@ class PanelController(
 
     /** On open: listen right away (no keyboard), or show the keyboard. */
     private fun beginInput() {
+        // reading the stored conversations: nothing starts until the user goes back to the chat
+        if (historyMode) return
         input.requestFocus()
         if (prefs.autoVoice && voiceUsable() && !keyboardMode) startListening() else switchToKeyboard()
     }
@@ -397,7 +445,55 @@ class PanelController(
 
     private fun hideKeyboard() {
         ViewCompat.getWindowInsetsController(input)?.hide(WindowInsetsCompat.Type.ime())
-        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(input.windowToken, 0)
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    /**
+     * A tap on the conversation (a reply, the space around it): the user is reading. The keyboard
+     * goes away (it stays the input mode: the next tap on the field brings it back, the microphone
+     * is not started), and the field lets go of the focus so its cursor stops blinking.
+     */
+    private fun onConversationTap() {
+        autoCloseJob?.cancel()
+        if (!imeVisible) return
+        hideKeyboard()
+        input.clearFocus()
+    }
+
+    /**
+     * [onTap] for a plain tap on [v]: not a scroll, a long press or a tap that only clears a text
+     * selection. The touch itself goes on to the view as before (scrolling, selecting text).
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun onPlainTap(v: View, onTap: () -> Unit) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        val longPress = ViewConfiguration.getLongPressTimeout()
+        var downX = 0f
+        var downY = 0f
+        var moved = false
+        var hadSelection = false
+        // a scroll view only sees the rest of a gesture its child started once it takes it over
+        var sawDown = false
+        v.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x
+                    downY = e.y
+                    moved = false
+                    sawDown = true
+                    hadSelection = (v as? TextView)?.hasSelection() == true
+                }
+                MotionEvent.ACTION_MOVE -> if (abs(e.x - downX) > slop || abs(e.y - downY) > slop) moved = true
+                MotionEvent.ACTION_CANCEL -> sawDown = false
+                MotionEvent.ACTION_UP -> {
+                    if (sawDown && !moved && !hadSelection && (v as? TextView)?.hasSelection() != true &&
+                        e.eventTime - e.downTime < longPress
+                    ) onTap()
+                    sawDown = false
+                }
+            }
+            false
+        }
     }
 
     private fun toggleVoice() {
@@ -424,7 +520,7 @@ class PanelController(
 
     /** @param afterRequest called by the request itself as it finishes (its job is still active then) */
     private fun startListening(afterRequest: Boolean = false) {
-        if (disposed || (!afterRequest && work?.isActive == true)) return
+        if (disposed || historyMode || (!afterRequest && work?.isActive == true)) return
         // the microphone is cut off (privacy tile): it would only record silence
         if (PrivacyGuard.wanted(context, Shield.MIC)) {
             if (!micBlockedShown) {
@@ -462,8 +558,13 @@ class PanelController(
         override fun onListening() = setStatus("正在听…")
 
         override fun onLevel(level: Float) {
-            val scale = 1f + 0.22f * level
-            mic.animate().scaleX(scale).scaleY(scale).setDuration(90).start()
+            // a few steps: the button only animates when the step changes, not ten times a second
+            val step = (level * MIC_STEPS).toInt().coerceIn(0, MIC_STEPS)
+            if (step != micStep) {
+                micStep = step
+                val scale = 1f + 0.22f * step / MIC_STEPS
+                mic.animate().scaleX(scale).scaleY(scale).setDuration(90).start()
+            }
             if (level >= LOUD_LEVEL) lastLoudAt = SystemClock.elapsedRealtime()
             // levels arrive ten times a second while recording: the auto-send clock, no timer needed
             maybeAutoSend()
@@ -566,6 +667,7 @@ class PanelController(
     }
 
     private fun listeningEnded() {
+        micStep = 0
         mic.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
         KeepAliveService.setMicrophone(false)
         updateMicState()
@@ -700,6 +802,7 @@ class PanelController(
                 Feedback.failure(context, card)
                 return lastRequestByVoice && !keyboardMode && prefs.autoVoice
             }
+            record(text, outcome.stamped, shown(outcome.results, outcome.text))
             finishWith(outcome.results, outcome.text)
         } catch (e: CancellationException) {
             throw e
@@ -722,12 +825,7 @@ class PanelController(
     private fun finishWith(results: List<ActionResult>, answer: String?): Boolean {
         val leftApp = results.any { it.leftApp }
         val allOk = results.isNotEmpty() && results.all { it.ok }
-        // what was done (read back from the phone), then the model's words; after a failure the
-        // model's reply explains it, so the raw results are only shown when there is none
-        if (allOk || answer == null) {
-            for (r in results) addBubble(r.message, error = !r.ok)
-        }
-        if (answer != null) addBubble(answer)
+        for ((text, error) in shown(results, answer)) addBubble(text, error = error)
         // something was done on the phone: chime + tick; a failure: a different tick, no sound
         when {
             allOk -> Feedback.success(context, card)
@@ -743,6 +841,290 @@ class PanelController(
             else -> return lastRequestByVoice && !keyboardMode && prefs.autoVoice
         }
         return false
+    }
+
+    /**
+     * What a finished request shows, in order (text, is an error): what was done (read back from
+     * the phone), then the model's words; after a failure the model's reply explains it, so the
+     * raw results are only shown when there is none.
+     */
+    private fun shown(results: List<ActionResult>, answer: String?): List<Pair<String, Boolean>> {
+        val allOk = results.isNotEmpty() && results.all { it.ok }
+        val list = ArrayList<Pair<String, Boolean>>()
+        if (allOk || answer == null) for (r in results) list += r.message to !r.ok
+        if (answer != null) list += answer to false
+        return list
+    }
+
+    // --- chat history ---------------------------------------------------------------------------
+
+    /**
+     * Saves a round that went to the model (local commands are not kept), in the background: one
+     * transaction, after the answer. The question is skipped if it looks like a password or a card
+     * number (the memory refuses those too).
+     */
+    private fun record(userText: String, stamped: String, shown: List<Pair<String, Boolean>>) {
+        val notes = pendingNotes.toList()
+        pendingNotes.clear()
+        if (!prefs.chatHistory || shown.isEmpty() || stamped.isEmpty() || MemoryParser.looksSecret(userText)) return
+        val provider = prefs.provider
+        val model = prefs.model(provider)
+        val keep = prefs.chatKeep
+        val session = agent.ensureSession()
+        val rows = ArrayList<ChatHistoryStore.Row>()
+        for (n in notes) rows += ChatHistoryStore.Row(ChatHistoryStore.NOTE, n)
+        rows += ChatHistoryStore.Row(ChatHistoryStore.USER, userText, stamp = stamped)
+        for ((t, error) in shown) rows += ChatHistoryStore.Row(ChatHistoryStore.ASSISTANT, t, error = error)
+        val app = context.applicationContext
+        // not the panel's scope: it may close right after the answer
+        AppScope.launch(SAVE) {
+            runCatching { ChatHistoryStore.get(app).saveRound(session, MemoryParser.short(userText, 40), provider.label, model, rows, keep) }
+                .onFailure { Log.w(TAG, "chat history not saved", it) }
+        }
+    }
+
+    private fun locked() = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    /** the history button (not on the lock screen: anyone could read it there), "new chat" with a chat */
+    private fun updateButtons() {
+        historyButton.visibility = if (historyMode || (prefs.chatHistory && !locked())) View.VISIBLE else View.GONE
+        newChat.visibility = if (!historyMode && messages.childCount > 0) View.VISIBLE else View.GONE
+    }
+
+    /** "新对话": the panel and the model start over (what was asked so far stays in the history) */
+    private fun startNewChat() {
+        if (disposed) return
+        if (work?.isActive == true) {
+            work?.cancel()
+            if (focusRequest != null) abandonAudioFocus()
+        }
+        extractJob?.cancel()
+        autoCloseJob?.cancel()
+        agent.clearHistory()
+        pendingNotes.clear()
+        messages.removeAllViews()
+        scroll.visibility = View.GONE
+        setStatus(null)
+        updateButtons()
+        if (keyboardMode && !imeVisible) showKeyboard()
+    }
+
+    /** the stored conversations, in the card instead of the chat (no dialog: the session window has no activity) */
+    private fun openHistory() {
+        if (historyMode || disposed || locked()) return
+        autoCloseJob?.cancel()
+        if (VoiceInput.isListening) {
+            VoiceInput.cancel()
+            listeningEnded()
+            if (work?.isActive != true) abandonAudioFocus()
+        }
+        if (imeVisible) hideKeyboard()
+        historyMode = true
+        scroll.visibility = View.GONE
+        statusRow.visibility = View.GONE
+        inputRow.visibility = View.GONE
+        historyScroll.visibility = View.VISIBLE
+        historyScroll.scrollTo(0, 0)
+        title.text = "对话历史"
+        historyButton.setImageResource(R.drawable.ic_back)
+        historyButton.contentDescription = "返回对话"
+        historyList.removeAllViews()
+        historyLoaded = 0
+        updateButtons()
+        loadHistoryPage()
+    }
+
+    private fun closeHistory() {
+        if (!historyMode) return
+        historyMode = false
+        historyJob?.cancel()
+        historyScroll.visibility = View.GONE
+        historyList.removeAllViews()
+        scroll.visibility = if (messages.childCount > 0) View.VISIBLE else View.GONE
+        statusRow.visibility = if (status.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+        inputRow.visibility = View.VISIBLE
+        historyButton.setImageResource(R.drawable.ic_history)
+        historyButton.contentDescription = "对话历史"
+        updateTitle()
+        updateButtons()
+    }
+
+    /** Back: from the history to the chat first. @return handled (the panel stays) */
+    fun onBack(): Boolean {
+        if (!historyMode) return false
+        closeHistory()
+        return true
+    }
+
+    private fun loadHistoryPage() {
+        val app = context.applicationContext
+        val offset = historyLoaded
+        historyJob?.cancel()
+        historyJob = host.scope.launch {
+            val page = withContext(Dispatchers.IO) {
+                runCatching { ChatHistoryStore.get(app).sessions(HISTORY_PAGE, offset) }.getOrDefault(emptyList())
+            }
+            if (!historyMode || disposed) return@launch
+            historyList.findViewWithTag<View>(MORE_TAG)?.let { historyList.removeView(it) }
+            if (offset == 0 && page.isEmpty()) {
+                historyList.addView(hintRow("还没有对话记录。问过大模型的对话会保存在这里（只存在手机上）；本地指令、截图和文件内容不保存。"))
+                return@launch
+            }
+            val current = agent.currentSession()
+            for (s in page) historyList.addView(sessionRow(s, s.id == current))
+            historyLoaded += page.size
+            if (page.size == HISTORY_PAGE) {
+                historyList.addView(linkRow("更多", MORE_TAG) { loadHistoryPage() })
+            }
+        }
+    }
+
+    private fun sessionRow(s: ChatSession, current: Boolean): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), 0, dp(8))
+            setBackgroundResource(attrRes(android.R.attr.selectableItemBackground))
+        }
+        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(TextView(context).apply {
+            text = s.title
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        texts.addView(TextView(context).apply {
+            text = "${s.whenText()} · ${s.rounds} 轮" + if (current) " · 当前对话" else ""
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant))
+        })
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val variant = MaterialColors.getColor(row, com.google.android.material.R.attr.colorOnSurfaceVariant)
+        val del = TextView(context).apply {
+            text = "删除"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(variant)
+            setPadding(dp(12), dp(10), dp(10), dp(10))
+        }
+        // two taps, no dialog: "删除" → "确认删除"
+        var armed = false
+        val disarm = Runnable { armed = false; del.text = "删除"; del.setTextColor(variant) }
+        del.setOnClickListener {
+            if (!armed) {
+                armed = true
+                del.text = "确认删除"
+                del.setTextColor(MaterialColors.getColor(del, androidx.appcompat.R.attr.colorError))
+                del.postDelayed(disarm, 3_000)
+            } else {
+                del.removeCallbacks(disarm)
+                deleteSession(s, row)
+            }
+        }
+        row.addView(del)
+        row.setOnClickListener { openSession(s) }
+        return row
+    }
+
+    private fun deleteSession(s: ChatSession, row: View) {
+        val app = context.applicationContext
+        host.scope.launch {
+            withContext(Dispatchers.IO) { runCatching { ChatHistoryStore.get(app).delete(s.id) } }
+            if (disposed) return@launch
+            historyList.removeView(row)
+            historyLoaded = (historyLoaded - 1).coerceAtLeast(0)
+            // the conversation going on was deleted: the model forgets it too
+            if (s.id == agent.currentSession()) {
+                agent.clearHistory()
+                pendingNotes.clear()
+                messages.removeAllViews()
+            }
+            if (historyMode && historyList.childCount == 0) {
+                historyList.addView(hintRow("没有对话记录了。"))
+            }
+        }
+    }
+
+    /** Shows stored conversation [s] in the chat and continues it from there; nothing starts by itself. */
+    private fun openSession(s: ChatSession) {
+        if (work?.isActive == true) {
+            Toast.makeText(context, "等这次回答完再打开", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val app = context.applicationContext
+        sessionJob?.cancel()
+        sessionJob = host.scope.launch {
+            val store = ChatHistoryStore.get(app)
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching { store.messages(s.id, null, SESSION_PAGE) to store.rounds(s.id, Agent.RESTORE_ROUNDS) }.getOrNull()
+            }
+            if (disposed) return@launch
+            if (loaded == null || loaded.first.isEmpty()) {
+                Toast.makeText(context, "读不到这段对话", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val (msgs, rounds) = loaded
+            agent.continueSession(s.id, rounds)
+            pendingNotes.clear()
+            extractJob?.cancel()
+            messages.removeAllViews()
+            closeHistory()
+            if (msgs.size == SESSION_PAGE) messages.addView(earlierRow(s.id, msgs.first().id))
+            for (m in msgs) storedBubble(m, messages.childCount)
+            scroll.visibility = View.VISIBLE
+            updateButtons()
+            messages.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    /** "更早的消息" above a stored conversation: the page before message [before] */
+    private fun earlierRow(session: Long, before: Long): View = linkRow("更早的消息", EARLIER_TAG) {
+        val app = context.applicationContext
+        sessionJob?.cancel()
+        sessionJob = host.scope.launch {
+            val older = withContext(Dispatchers.IO) {
+                runCatching { ChatHistoryStore.get(app).messages(session, before, SESSION_PAGE) }.getOrDefault(emptyList())
+            }
+            if (disposed) return@launch
+            val header = messages.findViewWithTag<View>(EARLIER_TAG) ?: return@launch
+            val oldHeight = messages.height
+            messages.removeView(header)
+            var at = 0
+            if (older.size == SESSION_PAGE) messages.addView(earlierRow(session, older.first().id), at++)
+            for (m in older) storedBubble(m, at++)
+            // keep what was on screen where it was
+            messages.post { scroll.scrollBy(0, messages.height - oldHeight) }
+        }
+    }
+
+    private fun storedBubble(m: ChatMessage, index: Int) {
+        val (tv, lp) = bubble(m.text, user = m.role != ChatHistoryStore.ASSISTANT, error = m.error)
+        messages.addView(tv, index, lp)
+    }
+
+    private fun linkRow(text: String, tag: String, onClick: () -> Unit): View = TextView(context).apply {
+        this.text = text
+        this.tag = tag
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary))
+        setPadding(dp(8), dp(10), dp(8), dp(10))
+        setBackgroundResource(attrRes(android.R.attr.selectableItemBackground))
+        setOnClickListener { onClick() }
+    }
+
+    private fun hintRow(text: String): View = TextView(context).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setLineSpacing(0f, 1.15f)
+        setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant))
+        setPadding(dp(4), dp(12), dp(4), dp(12))
+    }
+
+    private fun attrRes(attr: Int): Int {
+        val tv = TypedValue()
+        context.theme.resolveAttribute(attr, tv, true)
+        return tv.resourceId
     }
 
     private fun scheduleClose(ms: Long) {
@@ -767,13 +1149,22 @@ class PanelController(
     }
 
     private fun setStatus(text: String?) {
-        statusRow.visibility = if (text == null) View.GONE else View.VISIBLE
+        statusRow.visibility = if (text == null || historyMode) View.GONE else View.VISIBLE
         status.text = text.orEmpty()
     }
 
     private fun addBubble(text: String, user: Boolean = false, error: Boolean = false) {
         if (disposed) return
-        scroll.visibility = View.VISIBLE
+        if (!historyMode) scroll.visibility = View.VISIBLE
+        val (tv, lp) = bubble(text, user, error)
+        messages.addView(tv, lp)
+        // a long conversation (a stored one continued) drops its oldest bubbles first
+        while (messages.childCount > MAX_BUBBLES) messages.removeViewAt(0)
+        updateButtons()
+        messages.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun bubble(text: String, user: Boolean, error: Boolean): Pair<TextView, LinearLayout.LayoutParams> {
         val tv = TextView(context).apply {
             this.text = text
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (user) 15f else 16f)
@@ -792,6 +1183,9 @@ class PanelController(
                 setPadding(dp(2), dp(6), dp(2), dp(6))
             }
         }
+        // a selectable reply takes the touch itself (long press to select): a plain tap on it puts
+        // the keyboard away like a tap beside it
+        if (!user) onPlainTap(tv) { onConversationTap() }
         val lp = LinearLayout.LayoutParams(
             if (user) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -800,25 +1194,39 @@ class PanelController(
             topMargin = dp(6)
             if (user) marginStart = dp(48)
         }
-        messages.addView(tv, lp)
-        // keep at most a dozen bubbles; the panel is for the current exchange, not a chat log
-        while (messages.childCount > 12) messages.removeViewAt(0)
-        messages.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        return tv to lp
     }
 
     private fun applyScrollMax() {
-        val want = if (messages.height > maxScrollPx) maxScrollPx else ViewGroup.LayoutParams.WRAP_CONTENT
-        val lp = scroll.layoutParams
+        fit(scroll, messages)
+        fit(historyScroll, historyList)
+    }
+
+    private fun fit(sv: ScrollView, content: View) {
+        val want = if (content.height > maxScrollPx) maxScrollPx else ViewGroup.LayoutParams.WRAP_CONTENT
+        val lp = sv.layoutParams
         if (lp.height != want) {
             lp.height = want
-            scroll.post { scroll.layoutParams = lp }
+            sv.post { sv.layoutParams = lp }
         }
     }
 
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val TAG = "Panel"
         private const val IDLE_STOP_MS = 8_000
+        private const val MIC_STEPS = 4
+        /** conversations listed per page in the history */
+        private const val HISTORY_PAGE = 30
+        /** messages of a stored conversation shown per page */
+        private const val SESSION_PAGE = 30
+        /** bubbles kept in the chat; the oldest go first */
+        private const val MAX_BUBBLES = 120
+        private const val MORE_TAG = "more"
+        private const val EARLIER_TAG = "earlier"
+        /** chat history writes, one after another in the order the rounds finished */
+        private val SAVE = Dispatchers.IO.limitedParallelism(1)
         /** quiet time after a sentence that is a complete phone command (handled locally) */
         private const val COMMAND_SEND_DELAY_MS = 300L
         /** a sentence is being recognized but its result doesn't come: send what we have */

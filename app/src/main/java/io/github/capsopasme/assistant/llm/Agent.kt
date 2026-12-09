@@ -40,7 +40,8 @@ typealias ScreenSource = suspend () -> ScreenContent?
  */
 class Agent(private val context: Context, private val executor: ActionExecutor) {
 
-    data class Outcome(val text: String?, val results: List<ActionResult>) {
+    /** @param stamped the request as the model got it (with its ［time］): kept in the chat history */
+    data class Outcome(val text: String?, val results: List<ActionResult>, val stamped: String = "") {
         val leftApp get() = results.any { it.leftApp }
     }
 
@@ -75,7 +76,8 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
             messages.put(m)
             turn += m
         }
-        add(JSONObject().put("role", "user").put("content", stamp(userText)))
+        val stamped = stamp(userText)
+        add(JSONObject().put("role", "user").put("content", stamped))
         // summaries of documents and screens need room
         val maxTokens = if (History.files != null || History.screen != null) 2048 else 1024
         // the screen is looked at once per request at most, and not again right after the panel
@@ -90,7 +92,7 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
             add(reply.message)
             if (reply.toolCalls.isEmpty()) {
                 History.commit(turn)
-                return Outcome(reply.text, results)
+                return Outcome(reply.text, results, stamped)
             }
 
             val round = mutableListOf<ActionResult>()
@@ -154,14 +156,14 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                 turn += JSONObject().put("role", "assistant").put("content", reply.text ?: round.joinToString("；") { it.message })
                 History.commit(turn)
                 // earlier failures were what this round retried
-                return Outcome(reply.text, results.filter { it.ok })
+                return Outcome(reply.text, results.filter { it.ok }, stamped)
             }
         }
         // out of rounds (the model kept calling tools): close the exchange so the history stays valid
         val summary = results.joinToString("；") { it.message }.ifEmpty { "（没有得到回答）" }
         turn += JSONObject().put("role", "assistant").put("content", summary)
         History.commit(turn)
-        return Outcome(null, results)
+        return Outcome(null, results, stamped)
     }
 
     /** remember / forget: the user's notes, kept on the phone */
@@ -263,6 +265,20 @@ ${memoryBlock(userText)}
     fun dropScreenOlderThan(ms: Long) = History.dropScreenOlderThan(ms)
     val hasFiles: Boolean get() = History.files != null
 
+    /** the stored conversation (chat history) the exchanges in memory belong to, if still going */
+    fun currentSession(): Long? = History.currentSession()
+
+    /** the stored conversation to save the round that just finished in: started with its first round */
+    fun ensureSession(): Long = History.ensureSession()
+
+    /**
+     * Continues stored conversation [id]: its last [rounds] (question as sent, answer as shown)
+     * become the exchanges in memory, plain text only (no tool calls: they would not fit another
+     * service's format). Nothing changes if it is the conversation still in memory, so its exact
+     * messages (and the service's context cache) stay.
+     */
+    fun continueSession(id: Long, rounds: List<Pair<String, String>>) = History.restore(id, rounds)
+
     /** The last few exchanges, so follow-ups like "再大一点" work; forgotten after a few idle minutes. */
     private object History {
         private const val MAX = 16
@@ -275,6 +291,9 @@ ${memoryBlock(userText)}
             private set
         var screen: ScreenContent? = null
             private set
+        /** the stored conversation these exchanges belong to (chat history) */
+        private var sessionId: Long? = null
+        private var lastIssued = 0L
 
         @Synchronized fun snapshot(): List<JSONObject> = ArrayList(messages)
 
@@ -330,12 +349,38 @@ ${memoryBlock(userText)}
 
         @Synchronized fun expireIfStale() {
             val idle = SystemClock.elapsedRealtime() - lastUse
-            if (idle > TTL_MS) messages.clear()
+            if (idle > TTL_MS) { messages.clear(); sessionId = null }
             if (idle > PIN_TTL_MS) { files = null; screen = null }
         }
 
         @Synchronized fun clear() {
-            messages.clear(); files = null; screen = null
+            messages.clear(); files = null; screen = null; sessionId = null
+        }
+
+        @Synchronized fun currentSession(): Long? {
+            expireIfStale()
+            return sessionId
+        }
+
+        /** a new conversation's id: its start time (unique, so the first save needs no answer back) */
+        @Synchronized fun ensureSession(): Long = sessionId ?: maxOf(System.currentTimeMillis(), lastIssued + 1).also {
+            lastIssued = it
+            sessionId = it
+        }
+
+        @Synchronized fun restore(id: Long, rounds: List<Pair<String, String>>) {
+            expireIfStale()
+            if (sessionId == id && messages.isNotEmpty()) return
+            messages.clear()
+            // what was shared or looked at belongs to the conversation being left
+            files = null
+            screen = null
+            for ((q, a) in rounds.takeLast(MAX / 2)) {
+                messages += JSONObject().put("role", "user").put("content", q)
+                messages += JSONObject().put("role", "assistant").put("content", a)
+            }
+            sessionId = id
+            lastUse = SystemClock.elapsedRealtime()
         }
     }
 
@@ -343,6 +388,8 @@ ${memoryBlock(userText)}
 
     companion object {
         private const val MAX_ROUNDS = 4
+        /** rounds of a stored conversation brought back to continue it (the history keeps 16 messages) */
+        const val RESTORE_ROUNDS = 8
         /** a screen looked at this recently is what the user means by "这个": no new screenshot */
         private const val READ_SCREEN_REUSE_MS = 60_000L
         private const val PINNED_ACK = "好的，我看到这张截图了，后面会直接根据它回答。"

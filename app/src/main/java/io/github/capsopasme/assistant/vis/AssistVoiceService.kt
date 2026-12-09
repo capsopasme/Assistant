@@ -255,6 +255,12 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         }
     }
 
+    /** back: the panel's chat history goes back to the chat first, then the window closes */
+    override fun onBackPressed() {
+        if (panel?.takeIf { !closing }?.onBack() == true) return
+        super.onBackPressed()
+    }
+
     override fun onHandleAssist(state: AssistState) {}
     override fun onHandleScreenshot(screenshot: android.graphics.Bitmap?) {}
 

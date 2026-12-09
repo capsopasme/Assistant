@@ -238,6 +238,29 @@
             app:title="记住的事" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="对话历史" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="chat_history"
+            app:summary="问过大模型的对话存在手机上，可在面板右上角 🕒 查看、继续。本地指令（开关、闹钟等）不保存，截图和文件只记名字不存内容。关掉后不再保存，已有的记录保留"
+            app:title="保存对话历史" />
+        <ListPreference
+            app:defaultValue="100"
+            app:dependency="chat_history"
+            app:entries="@array/chat_keep_labels"
+            app:entryValues="@array/chat_keep_values"
+            app:iconSpaceReserved="false"
+            app:key="chat_keep"
+            app:title="最多保留"
+            app:useSimpleSummaryProvider="true" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="chat_history_manage"
+            app:summary="搜索、复制、删除"
+            app:title="查看对话历史" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="屏幕与文件" app:iconSpaceReserved="false">
         <SwitchPreferenceCompat
             app:defaultValue="true"

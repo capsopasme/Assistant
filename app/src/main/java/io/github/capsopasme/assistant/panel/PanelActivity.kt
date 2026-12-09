@@ -41,7 +41,10 @@ class PanelActivity : AppCompatActivity(), PanelHost {
         panel = PanelController(this, findViewById(R.id.root), this)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = close()
+            // from the chat history back to the chat first
+            override fun handleOnBackPressed() {
+                if (!panel.onBack()) close()
+            }
         })
 
         // invoked on the lock screen: ask for the unlock first; give up if the user doesn't
