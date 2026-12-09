@@ -56,6 +56,7 @@ struct Result {
     bool loop_cut = false;      // a repetition loop was detected and cut
     double prompt_ms = 0;
     double gen_ms = 0;
+    int threads = 0;            // compute threads this request ran with
 };
 
 // Called with the translation so far (whole text, valid UTF-8), at most every partial_interval_ms.
@@ -98,6 +99,9 @@ public:
     // whenever the paused pool resumes, so it takes effect once the cgroup allows those cores.
     static std::vector<int> pick_cpus(int n_threads);
 
+    // The cores the calling thread may run on now (its cpuset, or an affinity set on it).
+    static std::vector<int> allowed_cpus();
+
     const Config& config() const { return cfg_; }
     std::string describe() const;
 
@@ -108,6 +112,8 @@ private:
     bool decode(int32_t* tokens, int n);
     bool aborted() const;
     void pause_threads();
+    bool make_pool(const std::vector<int>& cpus, int threads);
+    void fit_pool();
     void append_piece(int32_t tok, std::string& out) const;
 
     static bool abort_cb(void* data);
@@ -119,6 +125,8 @@ private:
     llama_sampler* sampler_ = nullptr;
     llama_sampler* greedy_ = nullptr;
     ggml_threadpool* pool_ = nullptr;
+    std::vector<int> cluster_;      // the cores chosen at load (cfg_.cpus keeps what the pool uses)
+    int want_threads_ = 0;          // threads asked for at load
 
     int32_t tok_bos_ = -1, tok_user_ = -1, tok_assistant_ = -1, tok_stop_ = -1;
     std::vector<int32_t> cached_;   // tokens whose K/V are in the cache, in order (sequence 0)

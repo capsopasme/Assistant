@@ -48,6 +48,12 @@
             app:key="caption_show"
             app:title="显示内容"
             app:useSimpleSummaryProvider="true" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="caption_partial"
+            app:summary="边说边刷新原文。关掉更省电：原文在一句说完后才出现（「只显示译文」时本来就不刷新）"
+            app:title="实时显示正在说的话" />
         <ListPreference
             app:defaultValue="15"
             app:entries="@array/caption_size_labels"

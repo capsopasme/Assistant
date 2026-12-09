@@ -7,6 +7,9 @@
 //   "!cancel MS target|source|text"   cancel from another thread after MS milliseconds
 //   "!precancel target|source|text"   cancel the request before it starts (the cancel came first)
 //   "!stalecancel target|source|text" cancel the previous request's id first (must not stop this one)
+//   "!pin CPUS target|source|text"    restrict the calling thread to CPUS ("0" or "0,1") first, as a
+//                                     cpuset change would (the engine must fit its threads to them)
+//   "!unpin target|source|text"       give the calling thread back all the cores it had at start
 //   "!timeout MS target|source|text"  request timeout of MS milliseconds
 //   "!ctx CONTEXT>>target|source|text" background sentences for the request
 //   "!clear"                          drop the KV cache
@@ -16,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <sched.h>
 #include <string>
 #include <thread>
 
@@ -171,6 +175,9 @@ int main(int argc, char** argv) {
         if (verbose || level >= 4) fputs(text, stderr);
     });
     cfg.nice = 0;
+    cpu_set_t start_cpus;
+    CPU_ZERO(&start_cpus);
+    sched_getaffinity(0, sizeof(start_cpus), &start_cpus);
     mt::Engine eng(cfg);
     auto t0 = std::chrono::steady_clock::now();
     if (!eng.load(model)) {
@@ -191,6 +198,23 @@ int main(int argc, char** argv) {
         }
         int cancel_ms = -1, timeout_ms = 15000;
         bool precancel = false, stalecancel = false;
+        if (line.rfind("!pin ", 0) == 0) {
+            size_t sp = line.find(' ', 5);
+            std::string list = line.substr(5, sp - 5);
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            for (size_t i = 0; i < list.size();) {
+                size_t j = list.find(',', i);
+                if (j == std::string::npos) j = list.size();
+                CPU_SET(std::stoi(list.substr(i, j - i)), &set);
+                i = j + 1;
+            }
+            sched_setaffinity(0, sizeof(set), &set);
+            line = line.substr(sp + 1);
+        } else if (line.rfind("!unpin ", 0) == 0) {
+            sched_setaffinity(0, sizeof(start_cpus), &start_cpus);
+            line = line.substr(7);
+        }
         if (line.rfind("!precancel ", 0) == 0 || line.rfind("!stalecancel ", 0) == 0) {
             (line[1] == 'p' ? precancel : stalecancel) = true;
             line = line.substr(line.find(' ') + 1);
@@ -244,11 +268,11 @@ int main(int argc, char** argv) {
         double tps = r.gen_ms > 0 ? r.gen_tokens * 1000.0 / r.gen_ms : 0;
         printf("{\"status\":\"%s\",\"target\":%s,\"source\":%s,\"in\":%s,\"out\":%s,\"error\":%s,"
                "\"prompt_tokens\":%d,\"reused\":%d,\"gen\":%d,\"eos\":%s,\"loop\":%s,\"partials\":%d,"
-               "\"prompt_ms\":%.0f,\"gen_ms\":%.0f,\"wall_ms\":%.0f,\"tok_s\":%.1f}\n",
+               "\"prompt_ms\":%.0f,\"gen_ms\":%.0f,\"wall_ms\":%.0f,\"tok_s\":%.1f,\"threads\":%d}\n",
                status_name(r.status), json_str(req.target).c_str(), json_str(req.source).c_str(),
                json_str(req.text).c_str(), json_str(r.text).c_str(), json_str(r.error).c_str(), r.prompt_tokens,
                r.reused_tokens, r.gen_tokens, r.stopped_by_eos ? "true" : "false", r.loop_cut ? "true" : "false",
-               partials, r.prompt_ms, r.gen_ms, wall, tps);
+               partials, r.prompt_ms, r.gen_ms, wall, tps, r.threads);
         fflush(stdout);
     }
     return 0;

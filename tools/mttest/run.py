@@ -12,6 +12,8 @@ the app links) and checks what the app relies on:
 - a cancel that arrives before its request starts stops it at once and keeps the KV cache;
   a cancel for an older request id does not stop the next one
 - the recommended sampling (not greedy) works and gives the same text for the same input
+- when the cores the engine may use shrink (as when Android moves the process to another cpuset)
+  it uses no more threads than cores, and all of them again when the cores come back; same text
 
 usage: run.py MT_CLI MODEL.gguf [--threads N]
 Writes a Markdown summary to $GITHUB_STEP_SUMMARY when set. Exit code 1 on any failure.
@@ -54,6 +56,8 @@ def main():
         ("cancelled before start", "!precancel zh|en|See you tomorrow.", ["status:cancelled", "no_work"]),
         ("after early cancel", "zh|en|See you tomorrow.", ["ok", "eos", "cjk", "reused_all", "same_as:after cancel"]),
         ("stale cancel", "!stalecancel en|zh|今天天气很好，我们下午去公园散步吧。", ["ok", "eos", "no_cjk", "same_as:zh→en"]),
+        ("fewer cores", "!pin 0 zh|en|See you tomorrow.", ["ok", "eos", "cjk", "threads:1", "same_as:after cancel"]),
+        ("cores back", "!unpin zh|en|See you tomorrow.", ["ok", "eos", "cjk", "threads:loaded", "same_as:after cancel"]),
     ]
     sampled_cases = [
         ("sampled zh→en", "en|zh|今天天气很好，我们下午去公园散步吧。", ["ok", "eos", "no_cjk", "latin"]),
@@ -91,6 +95,8 @@ def run_cases(cli, model, threads, extra, cases, failures, rows, loads):
         print("model did not load:", first)
         return False
     mode = "greedy" if extra else "sampled"
+    m = re.search(r"threads (\d+)", first["engine"])
+    loaded_threads = int(m.group(1)) if m else 0
     print(f"[{mode}] loaded in {first['ms']} ms: {first['engine']}")
     loads.append(f"{mode}: loaded in {first['ms']} ms. {first['engine']}")
 
@@ -129,6 +135,10 @@ def run_cases(cli, model, threads, extra, cases, failures, rows, loads):
             elif c == "no_template" and (r["gen"] < 5 or not out.strip()):
                 # the stop token typed by the user must not end the answer
                 bad.append("special token acted as a template token")
+            elif c == "threads:loaded" and r.get("threads") != loaded_threads:
+                bad.append(f"{r.get('threads')} threads, expected the {loaded_threads} it loaded with")
+            elif c.startswith("threads:") and c != "threads:loaded" and r.get("threads") != int(c.split(":", 1)[1]):
+                bad.append(f"{r.get('threads')} threads, expected {c.split(':', 1)[1]}")
             elif c.startswith("status:") and r["status"] != c.split(":", 1)[1]:
                 bad.append(f"status {r['status']}, expected {c.split(':', 1)[1]}")
         mark = "✓" if not bad else "✗ " + "; ".join(bad)
@@ -136,7 +146,7 @@ def run_cases(cli, model, threads, extra, cases, failures, rows, loads):
             failures.append(f"{name}: {'; '.join(bad)}")
         shown_in = r["in"] if len(r["in"]) <= 60 else r["in"][:57] + "…"
         shown_out = out if len(out) <= 80 else out[:77] + "…"
-        print(f"[{name}] {r['status']} {r['gen']} tok {r['tok_s']} tok/s reused {r['reused']}/{r['prompt_tokens']}: {shown_out}  {mark}")
+        print(f"[{name}] {r['status']} {r['gen']} tok {r['tok_s']} tok/s {r.get('threads')} thr reused {r['reused']}/{r['prompt_tokens']}: {shown_out}  {mark}")
         rows.append(f"| {mode}: {name} | {shown_in} | {shown_out} | {r['status']} | {r['gen']} | {r['tok_s']} | {r['reused']}/{r['prompt_tokens']} | {mark} |")
 
     p.stdin.close()

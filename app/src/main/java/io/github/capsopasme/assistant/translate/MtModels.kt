@@ -168,6 +168,9 @@ object MtModels {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // cancel() closes the connection: the read then fails with an I/O error, not a
+                // cancellation; that is no reason to try the next source
+                currentCoroutineContext().ensureActive()
                 Log.w(TAG, "$name failed: ${e.message}")
                 lastError = IOException("$name：${e.message ?: e.javaClass.simpleName}", e)
             }

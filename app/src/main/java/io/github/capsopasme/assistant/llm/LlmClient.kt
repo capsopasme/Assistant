@@ -136,7 +136,9 @@ class LlmClient(
     private suspend fun request(url: String, body: JSONObject?): Pair<Int, String> =
         suspendCancellableCoroutine { cont ->
             val conn = URL(url).openConnection() as HttpURLConnection
-            cont.invokeOnCancellation { runCatching { conn.disconnect() } }
+            // disconnecting may close a TLS session (network I/O): never on the cancelling thread,
+            // which can be the main thread
+            cont.invokeOnCancellation { io.execute { runCatching { conn.disconnect() } } }
             io.execute {
                 try {
                     conn.connectTimeout = 10_000
