@@ -119,6 +119,10 @@ class PrivacyParseTest {
         assertTrue(s.contains("/data/app/*/io.github.capsopasme.assistant-*"))
         assertTrue(s.contains("cmd sensor_privacy disable \"\$u\" camera"))
         assertTrue(s.contains("setprop ctl.stop \"\$s\""))
+        // the microphone cut-off belongs to the recctl module: switched off through it, and the
+        // system's (ignored) privacy toggle is no longer touched
+        assertTrue(s.contains("[ -f \"\$D/mic_shield\" ] && [ -x \"\$R\" ] && \"\$R\" mic off"))
+        assertFalse(s.contains("microphone"))
         assertFalse(s.contains("\${'$'}"))
     }
 
