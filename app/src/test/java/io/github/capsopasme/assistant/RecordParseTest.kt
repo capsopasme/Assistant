@@ -103,4 +103,36 @@ class RecordParseTest {
         assertEquals("/sdcard/Recordings/RecCtl", RecordState.userPath("/data/media/0/Recordings/RecCtl"))
         assertEquals("/data/media/01/x", RecordState.userPath("/data/media/01/x"))
     }
+
+    @Test
+    fun microphoneCutOff() {
+        val base = "v=1\ndaemon=1\nstate=paused\nreason=privacy\nmic_blocked=1\nmic_proto=1\nmic_shield=1\n"
+        val closed = RecordState.Snapshot.parse(base + "mic=closed\nmic_why=\nmic_blocked_n=3\n", readAt = 1)
+        assertEquals(1, closed.micProto)
+        assertTrue(closed.micShield && closed.micBlocked)
+        assertEquals("closed", closed.mic)
+        assertEquals(3, closed.micBlockedN)
+        assertEquals("已断开", RecordState.micText(closed))
+
+        fun text(kv: String) = RecordState.micText(RecordState.Snapshot.parse(base + kv, readAt = 1))
+        assertEquals("通话放行", text("mic=open\nmic_why=call\n"))
+        assertEquals("微信通话放行", text("mic=open\nmic_why=voip:com.tencent.mm\n"))
+        assertEquals("微信通话放行", text("mic=open\nmic_why=voip:com.tencent.mm@999\n"))
+        assertEquals("QQ 通话放行", text("mic=open\nmic_why=voip:com.tencent.mobileqq\n"))
+        assertEquals("输入法放行", text("mic=open\nmic_why=ime:io.github.capsopasme.audioinput\n"))
+        assertEquals("⚠ 未生效（点一下重试）", text("mic=fail\nmic_warn=x\n"))
+        assertEquals("正在断开…", text("mic=starting\n"))
+
+        // a module before v1.1: no mic keys at all
+        val old = RecordState.Snapshot.parse("v=1\ndaemon=1\nstate=idle\nmic_blocked=0\n", readAt = 1)
+        assertEquals(0, old.micProto)
+        assertEquals("off", old.mic)
+        assertEquals("⚠ 录音模块版本过旧", RecordState.micText(old))
+        // the daemon gone
+        val gone = RecordState.Snapshot.parse("v=1\ndaemon=0\nmic_proto=1\nmic_shield=1\nmic=off\n", readAt = 1)
+        assertEquals("⚠ 录音模块未运行", RecordState.micText(gone))
+        // cut-off off: nothing to say
+        val off = RecordState.Snapshot.parse("v=1\ndaemon=1\nmic_proto=1\nmic_shield=0\nmic=off\n", readAt = 1)
+        assertEquals(null, RecordState.micText(off))
+    }
 }

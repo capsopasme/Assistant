@@ -3,12 +3,13 @@ package io.github.capsopasme.assistant.privacy
 import android.content.Context
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
-import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import io.github.capsopasme.assistant.record.RecCtl
+import io.github.capsopasme.assistant.record.RecordState
 import io.github.capsopasme.assistant.system.RootShell
+import io.github.capsopasme.assistant.util.AppScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -16,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,9 +38,11 @@ enum class Shield(val key: String, val label: String, val tileLabel: String) {
 /**
  * Microphone and camera cut-off, deep location off. All through root, each step read back.
  *
- * - **Microphone**: the system's own microphone privacy toggle, for every user (dual apps live in
- *   user 999). Apps then record silence, and the audio service also mutes the microphone in the
- *   audio HAL, which covers phone calls; that second part is read back and shown.
+ * - **Microphone**: done by the recctl module (`recctl mic on|off`). HyperOS ignores the system's
+ *   microphone privacy toggle, so the module mutes the microphone in the audio HAL and locks the
+ *   mute: every app and system component records exact silence, playback is untouched. The module
+ *   itself lets phone calls, WeChat / QQ calls and the voice input method through, and pushes its
+ *   state ([RecordState]); the tile shows that state.
  * - **Cameras**: the camera privacy toggle first (instantly black frames for whoever is using a
  *   camera), then the camera HAL process is stopped, so nothing can drive the sensors at all: the
  *   system then has no cameras. The HAL is only ever stopped while no camera is open (a holder is
@@ -75,16 +79,13 @@ object PrivacyGuard {
     fun wanted(ctx: Context, s: Shield): Boolean = sp(ctx).getBoolean(s.key, false)
     fun anyWanted(ctx: Context) = Shield.entries.any { wanted(ctx, it) }
 
-    /** the tile's note when the system lifted the microphone toggle while the shield is on */
-    const val MIC_LIFTED = "系统已解除（点一下重新断开）"
-
     /**
      * What a tap on the tile does: true = cut off. Normally the opposite of [wanted]; but a
-     * microphone shield the system lifted (emergency call, settings) is still "wanted" while it no
-     * longer works, and its tile says "tap to cut off again": then a tap cuts off again.
+     * microphone cut-off the module reports as not in effect (`fail`) is still "wanted", and its
+     * tile says "tap to retry": then a tap tries again (and a failed retry switches it off).
      */
     fun tapBlocks(ctx: Context, s: Shield): Boolean =
-        !wanted(ctx, s) || (s == Shield.MIC && note(ctx, s) == MIC_LIFTED)
+        !wanted(ctx, s) || (s == Shield.MIC && RecordState.current?.let { it.micShield && it.mic == "fail" } == true)
     private fun setWanted(ctx: Context, s: Shield, on: Boolean) = sp(ctx).edit().putBoolean(s.key, on).apply()
     private fun note(ctx: Context, s: Shield): String? = sp(ctx).getString(s.key + "_note", null)
     internal fun setNote(ctx: Context, s: Shield, note: String?) {
@@ -93,7 +94,6 @@ object PrivacyGuard {
     }
     fun bump() = _changes.update { it + 1 }
 
-    fun micMuted(ctx: Context) = ctx.getSystemService(AudioManager::class.java)?.isMicrophoneMute == true
     fun locationOn(ctx: Context) = ctx.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
 
     /** What a tile shows; cheap (no root), called whenever the panel is pulled down. */
@@ -103,8 +103,11 @@ object PrivacyGuard {
         return when (s) {
             Shield.MIC -> when {
                 !w -> TileView(false, "可用")
-                micMuted(ctx) -> TileView(true, "已断开")
-                else -> TileView(true, note(ctx, s) ?: "已断开（通话未静音）")
+                else -> {
+                    val st = RecordState.current
+                    val text = RecordState.problem?.let { "⚠ $it" } ?: st?.let { RecordState.micText(it) }
+                    TileView(true, text ?: note(ctx, s) ?: "已断开")
+                }
             }
             Shield.CAMERA -> if (w) TileView(true, note(ctx, s) ?: "已断流") else TileView(false, "可用")
             Shield.LOCATION -> if (w) TileView(true, note(ctx, s) ?: "已深度关闭") else TileView(false, if (locationOn(ctx)) "定位开" else "定位关")
@@ -143,6 +146,7 @@ object PrivacyGuard {
             PrivacyLog.add(app, "${s.label}：出错 ${e.javaClass.simpleName}: ${e.message}")
             Result(false, "${s.label}：出错了（${e.message ?: e.javaClass.simpleName}）")
         } finally {
+            if (s == Shield.MIC) micSetAt = SystemClock.elapsedRealtime()
             if (generation[s] == mine) busy.remove(s)
             withContext(NonCancellable) {
                 runCatching { mutex.withLock { syncBootScript(app) } }
@@ -173,37 +177,75 @@ object PrivacyGuard {
 
     private val BAD_OUTPUT = Regex("(?i)unknown command|invalid|exception|error|not supported|usage:")
 
-    private suspend fun sensorDump(): String = RootShell.run("dumpsys sensor_privacy", 6_000).out
-
     // --- microphone -------------------------------------------------------------------------------
 
     private suspend fun mic(ctx: Context, block: Boolean): Result {
-        val users = users()
-        sensorPrivacy("microphone", block, users).let { if (!it.ok) return it }
-        setWanted(ctx, Shield.MIC, block)
-        flag("mic", if (block) "1" else null)
-        // recctl reads this flag: pause / resume a recording now rather than at its next check
-        RecCtl.recheckSoon()
-        // the audio service applies its part on its own thread
-        var muted = micMuted(ctx)
-        val deadline = SystemClock.elapsedRealtime() + 1_200
-        while (muted != block && SystemClock.elapsedRealtime() < deadline) {
-            delay(150)
-            muted = micMuted(ctx)
-        }
-        val toggle = PrivacyParse.sensorToggle(sensorDump(), "MICROPHONE")
-        PrivacyLog.add(ctx, "麦克风：隐私开关=${toggle ?: "?"}，系统麦克风静音=$muted，用户 $users")
-        if (toggle != null && toggle != block) {
-            setWanted(ctx, Shield.MIC, !block)
-            return Result(false, "系统没有${if (block) "打开" else "关闭"}麦克风隐私开关")
-        }
-        return if (block) {
-            setNote(ctx, Shield.MIC, if (muted) "已断开" else "已断开（通话未静音）")
-            Result(true, if (muted) "麦克风已断开：所有应用和通话都收不到声音" else "麦克风已对所有应用断开，但系统没有同步静音通话（日志里有详情）")
-        } else {
+        legacyMicCleanup(ctx)
+        val r = RecCtl.mic(block)
+        PrivacyLog.add(ctx, "麦克风：recctl mic ${if (block) "on" else "off"} → ${r.state?.let { "${it.mic} ${it.micWhy}".trim() } ?: "无状态"}${if (r.ok) "" else "（${r.message}）"}")
+        if (block && !r.ok) {
+            // not in effect: don't leave a cut-off that only looks on; the module drops it too
+            if (r.state?.micShield == true) RecCtl.mic(false)
+            setWanted(ctx, Shield.MIC, false)
+            flag(MIC_FLAG, null)
             setNote(ctx, Shield.MIC, null)
-            Result(true, if (muted) "麦克风已恢复（系统仍是静音状态，可能是通话里按了静音）" else "麦克风已恢复")
+            return Result(false, "麦克风没有断开：${r.message}")
         }
+        if (!block && !r.ok) {
+            // still on in the module (or unknown): the tile keeps showing what the module says
+            return Result(false, "麦克风没有恢复：${r.message}")
+        }
+        setWanted(ctx, Shield.MIC, block)
+        flag(MIC_FLAG, if (block) "1" else null)
+        setNote(ctx, Shield.MIC, null)
+        return if (block) {
+            val open = r.state?.mic == "open"
+            Result(
+                true,
+                "麦克风已断开：在音频硬件层静音，系统组件也收不到声音；电话、微信/QQ 通话和语音输入法会自动放行" +
+                    if (open) "（当前${RecordState.micWhyText(r.state?.micWhy.orEmpty())}中，挂断后断开）" else "",
+            )
+        } else {
+            Result(true, "麦克风已恢复")
+        }
+    }
+
+    @Volatile private var micSetAt = -60_000L
+
+    /** the flag for the boot script: the module's cut-off was switched on from this app */
+    private const val MIC_FLAG = "mic_shield"
+
+    /**
+     * Versions before the module took over drove the system's microphone privacy toggle (which
+     * HyperOS ignores): switch it off once, for every user, so nothing is left of it.
+     */
+    private suspend fun legacyMicCleanup(ctx: Context) {
+        if (sp(ctx).getBoolean("mic_legacy_cleaned", false)) return
+        val us = users()
+        RootShell.run(us.joinToString("; ") { "cmd sensor_privacy disable $it microphone >/dev/null 2>&1" } + "; true", 8_000)
+        sp(ctx).edit().putBoolean("mic_legacy_cleaned", true).apply()
+        PrivacyLog.add(ctx, "麦克风：已关闭旧版使用的系统麦克风隐私开关（用户 $us）")
+    }
+
+    /**
+     * From the module's state push or a read: the module is the source of truth for the microphone
+     * cut-off (it keeps its own flag across reboots, and `recctl mic` works from a shell too).
+     * Adopts its on/off when it differs, unless a switch from this app is under way.
+     */
+    fun onRecctlState(ctx: Context, s: RecordState.Snapshot) {
+        val app = ctx.applicationContext
+        // pushes still on their way from before a switch made here would undo it for a moment
+        val settled = SystemClock.elapsedRealtime() - micSetAt > 5_000
+        if (s.daemon && s.micProto > 0 && busy[Shield.MIC] == null && settled && s.micShield != wanted(app, Shield.MIC)) {
+            setWanted(app, Shield.MIC, s.micShield)
+            setNote(app, Shield.MIC, null)
+            PrivacyLog.add(app, "麦克风：录音模块报告断流${if (s.micShield) "已开启" else "已关闭"}，跟随")
+            AppScope.launch {
+                runCatching { mutex.withLock { flag(MIC_FLAG, if (s.micShield) "1" else null); syncBootScript(app) } }
+            }
+            if (s.micShield) io.github.capsopasme.assistant.caption.CaptionController.onMicBlocked(app)
+        }
+        bump()
     }
 
     // --- cameras ----------------------------------------------------------------------------------
@@ -625,11 +667,10 @@ object PrivacyGuard {
             }
         }
         if (wanted(app, Shield.MIC)) {
-            val toggle = PrivacyParse.sensorToggle(sensorDump(), "MICROPHONE")
-            if (toggle == false) {
-                setNote(app, Shield.MIC, MIC_LIFTED)
-                PrivacyLog.add(app, "麦克风：$reason 后发现隐私开关已关闭（被系统或设置改动）")
-            }
+            runCatching { mutex.withLock { legacyMicCleanup(app) } }
+            // the module re-applies the cut-off itself after a boot; read what it reports
+            RecCtl.status()?.let { onRecctlState(app, it) }
+                ?: PrivacyLog.add(app, "麦克风：$reason 后读不到录音模块状态（${RecordState.problem ?: "?"}）")
         }
         if (wanted(app, Shield.LOCATION)) {
             runCatching { mutex.withLock { if (wanted(app, Shield.LOCATION)) writeLocationFlag(app) } }
@@ -684,8 +725,10 @@ if [ ! -e "${'$'}1" ]; then
     # 助手已卸载：撤销它做过的屏蔽，然后删除自己
     for u in ${'$'}(users); do
         [ -f "${'$'}D/camera" ] && cmd sensor_privacy disable "${'$'}u" camera
-        [ -f "${'$'}D/mic" ] && cmd sensor_privacy disable "${'$'}u" microphone
     done
+    # 麦克风断流由录音模块执行：关掉它
+    R=/data/adb/modules/recctl/bin/recctl
+    [ -f "${'$'}D/$MIC_FLAG" ] && [ -x "${'$'}R" ] && "${'$'}R" mic off >/dev/null 2>&1
     # 定位深禁：按深禁前的样子还原（只还原仍是深禁时关掉状态的项）
     if [ -f "${'$'}D/location" ]; then
         while IFS='=' read -r k v; do

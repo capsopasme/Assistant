@@ -40,8 +40,19 @@ object RecordState {
         val vad: String,
         val preset: String,
         val xruns: Long,
-        /** Assistant's microphone cut-off flag is set */
+        /** the microphone cut-off is on (recording pauses while it is) */
         val micBlocked: Boolean,
+        /** version of the microphone cut-off protocol; 0 = a module too old to do the cut-off */
+        val micProto: Int,
+        /** the user switched the microphone cut-off on */
+        val micShield: Boolean,
+        /** off | starting | closed (cut off) | open (let through for a call / input method) | fail */
+        val mic: String,
+        /** why it is open: call | voip:<package> | ime:<package> */
+        val micWhy: String,
+        val micWarn: String,
+        /** recordings kept silent since the cut-off went on */
+        val micBlockedN: Long,
         val autostart: Boolean,
         val version: String,
         /** SystemClock.elapsedRealtime() of the read: elapsed time goes on from here */
@@ -87,6 +98,12 @@ object RecordState {
                     preset = m["preset"].orEmpty(),
                     xruns = n("xruns"),
                     micBlocked = b("mic_blocked"),
+                    micProto = m["mic_proto"]?.toIntOrNull() ?: 0,
+                    micShield = b("mic_shield"),
+                    mic = m["mic"].orEmpty().ifEmpty { "off" },
+                    micWhy = m["mic_why"].orEmpty(),
+                    micWarn = m["mic_warn"].orEmpty(),
+                    micBlockedN = n("mic_blocked_n"),
                     autostart = b("autostart"),
                     version = m["version"].orEmpty(),
                     readAt = readAt,
@@ -136,6 +153,35 @@ object RecordState {
             s.copy(state = "idle", sub = "", reason = "user", speaking = false, readAt = now)
         } else {
             s.copy(state = target, sub = "", reason = "", warn = "", elapsedS = 0, readAt = now)
+        }
+    }
+
+    /**
+     * The microphone cut-off for people (tile subtitle), from what the module reports. null when it
+     * does not apply (cut-off off, or nothing known yet).
+     */
+    fun micText(s: Snapshot): String? = when {
+        !s.daemon -> "⚠ 录音模块未运行"
+        s.micProto == 0 -> "⚠ 录音模块版本过旧"
+        !s.micShield -> null
+        s.mic == "closed" -> "已断开"
+        s.mic == "starting" -> "正在断开…"
+        s.mic == "fail" -> "⚠ 未生效（点一下重试）"
+        s.mic == "open" -> micWhyText(s.micWhy) + "放行"
+        else -> null
+    }
+
+    fun micWhyText(why: String): String {
+        val pkg = why.substringAfter(':').substringBefore('@')
+        return when {
+            why == "call" -> "通话"
+            why.startsWith("voip:") -> when (pkg) {
+                "com.tencent.mm" -> "微信通话"
+                "com.tencent.mobileqq", "com.tencent.tim" -> "QQ 通话"
+                else -> "网络通话"
+            }
+            why.startsWith("ime:") -> "输入法"
+            else -> ""
         }
     }
 

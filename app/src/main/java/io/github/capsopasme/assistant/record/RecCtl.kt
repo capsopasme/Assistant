@@ -49,6 +49,37 @@ object RecCtl {
         return s
     }
 
+    /** What [mic] did: [ok] = the module reports the state that was asked for. */
+    data class MicReply(val ok: Boolean, val state: RecordState.Snapshot?, val message: String)
+
+    /**
+     * Switches the microphone cut-off. The module mutes the microphone in the audio HAL and keeps
+     * it muted (calls, WeChat / QQ calls and the voice input method are let through by the module
+     * itself); `on` returns once the HAL reports muted, which can take a few seconds the first
+     * time (the module starts its framework helper).
+     */
+    suspend fun mic(on: Boolean): MicReply {
+        val r = RootShell.run(
+            "if [ ! -x $CLI ] || [ -f $MODDIR/remove ]; then echo $MISSING; " +
+                "elif [ -f $MODDIR/disable ]; then echo $DISABLED; " +
+                "else $CLI mic ${if (on) "on" else "off"} --kv 2>&1; fi",
+            30_000,
+        )
+        if (r.out.contains(MISSING)) return MicReply(false, null, "需要录音模块 RecCtl v1.1 以上：麦克风断流由它在系统音频层完成")
+        if (r.out.contains(DISABLED)) return MicReply(false, null, "录音模块已停用，请在 KernelSU 管理器里启用")
+        if (!RecordState.Snapshot.looksLikeStatus(r.out)) {
+            // a module older than v1.1 has no `mic` command: its usage text comes back
+            val old = r.out.contains("未知命令") || r.out.contains("unknown")
+            return MicReply(false, null, if (old) "录音模块版本过旧，请更新到 v1.1 以上" else message(r))
+        }
+        val s = RecordState.Snapshot.parse(r.out)
+        RecordState.update(s)
+        if (s.micProto == 0) return MicReply(false, s, "录音模块版本过旧，请更新到 v1.1 以上")
+        val ok = r.ok && s.micShield == on && (if (on) s.mic == "closed" || s.mic == "open" else s.mic == "off")
+        val why = r.out.lines().lastOrNull { it.startsWith("失败：") }?.removePrefix("失败：")?.trim()
+        return MicReply(ok, s, if (ok) "" else why ?: s.micWarn.ifEmpty { "麦克风断流状态：${s.mic}" })
+    }
+
     /** Starts recording (launches the daemon if needed). Takes a moment: AAudio opens the stream. */
     suspend fun start(): RootShell.Result = RootShell.run("$CLI start", 30_000)
 
@@ -107,20 +138,6 @@ object RecCtl {
     fun message(r: RootShell.Result): String =
         r.out.lines().lastOrNull { it.isNotBlank() }?.trim()?.removePrefix("失败：")?.ifBlank { null }
             ?: if (r.code == -1) "没有 root 或超时" else "失败（${r.code}）"
-
-    /**
-     * The microphone cut-off was just switched: let the daemon look at its guards now instead of
-     * at its next tick (pauses a recording at once, resumes it as soon as the cut-off is lifted).
-     * Never starts the daemon; nothing at all when the module isn't installed.
-     */
-    fun recheckSoon() {
-        if (RootShell.lastAvailable == false) return
-        AppScope.launch(Dispatchers.IO) {
-            runCatching {
-                RootShell.run("[ -x $CLI ] && [ -S /dev/recctl/sock ] && $CLI recheck >/dev/null 2>&1; true", 8_000)
-            }
-        }
-    }
 
     /** At process start (keep-alive service): learn the state once, so the tile is ready. */
     fun requestState() {
