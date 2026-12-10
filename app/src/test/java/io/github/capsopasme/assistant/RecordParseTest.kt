@@ -128,6 +128,11 @@ class RecordParseTest {
         assertEquals(0, old.micProto)
         assertEquals("off", old.mic)
         assertEquals("⚠ 录音模块版本过旧", RecordState.micText(old))
+        // the module updated, its old daemon still running: the CLI adds its own version
+        val stale = RecordState.Snapshot.parse("v=1\ndaemon=1\nstate=idle\nversion=1.0.0\ncli=1.1.1\n", readAt = 1)
+        assertTrue(RecordState.oldDaemon(stale))
+        assertEquals("⚠ 守护进程还是旧版（点一下切换）", RecordState.micText(stale))
+        assertFalse(RecordState.oldDaemon(RecordState.Snapshot.parse("v=1\ndaemon=1\nversion=1.1.1\ncli=1.1.1\n", readAt = 1)))
         // the daemon gone
         val gone = RecordState.Snapshot.parse("v=1\ndaemon=0\nmic_proto=1\nmic_shield=1\nmic=off\n", readAt = 1)
         assertEquals("⚠ 录音模块未运行", RecordState.micText(gone))
