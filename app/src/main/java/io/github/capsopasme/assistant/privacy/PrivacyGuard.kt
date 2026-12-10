@@ -81,11 +81,16 @@ object PrivacyGuard {
 
     /**
      * What a tap on the tile does: true = cut off. Normally the opposite of [wanted]; but a
-     * microphone cut-off the module reports as not in effect (`fail`) is still "wanted", and its
-     * tile says "tap to retry": then a tap tries again (and a failed retry switches it off).
+     * microphone cut-off the module reports as not in effect is still "wanted", and its tile says
+     * "tap to retry" (`fail`) or "tap to switch over" (an old daemon still runs after a module
+     * update): then a tap tries again (and a failed attempt switches it off).
      */
     fun tapBlocks(ctx: Context, s: Shield): Boolean =
-        !wanted(ctx, s) || (s == Shield.MIC && RecordState.current?.let { it.micShield && it.mic == "fail" } == true)
+        !wanted(ctx, s) || (
+            s == Shield.MIC && RecordState.current?.let {
+                (it.micShield && it.mic == "fail") || (it.micProto == 0 && RecordState.oldDaemon(it))
+            } == true
+        )
     private fun setWanted(ctx: Context, s: Shield, on: Boolean) = sp(ctx).edit().putBoolean(s.key, on).apply()
     private fun note(ctx: Context, s: Shield): String? = sp(ctx).getString(s.key + "_note", null)
     internal fun setNote(ctx: Context, s: Shield, note: String?) {

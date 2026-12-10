@@ -53,6 +53,11 @@ object RecordState {
         val micWarn: String,
         /** recordings kept silent since the cut-off went on */
         val micBlockedN: Long,
+        /**
+         * the installed module's version (`cli=`, added by the CLI to `status --kv`); differs from
+         * [version] while a daemon from before a module update still runs. Empty in pushes.
+         */
+        val cliVersion: String,
         val autostart: Boolean,
         val version: String,
         /** SystemClock.elapsedRealtime() of the read: elapsed time goes on from here */
@@ -104,6 +109,7 @@ object RecordState {
                     micWhy = m["mic_why"].orEmpty(),
                     micWarn = m["mic_warn"].orEmpty(),
                     micBlockedN = n("mic_blocked_n"),
+                    cliVersion = m["cli"].orEmpty(),
                     autostart = b("autostart"),
                     version = m["version"].orEmpty(),
                     readAt = readAt,
@@ -162,6 +168,9 @@ object RecordState {
      */
     fun micText(s: Snapshot): String? = when {
         !s.daemon -> "⚠ 录音模块未运行"
+        // the module is new enough but its old daemon still runs (updated without a full reboot):
+        // turning the cut-off on switches the daemon over
+        s.micProto == 0 && oldDaemon(s) -> "⚠ 守护进程还是旧版（点一下切换）"
         s.micProto == 0 -> "⚠ 录音模块版本过旧"
         !s.micShield -> null
         s.mic == "closed" -> "已断开"
@@ -170,6 +179,9 @@ object RecordState {
         s.mic == "open" -> micWhyText(s.micWhy) + "放行"
         else -> null
     }
+
+    /** a daemon older than the installed module answers (see [Snapshot.cliVersion]) */
+    fun oldDaemon(s: Snapshot): Boolean = s.cliVersion.isNotEmpty() && s.version.isNotEmpty() && s.cliVersion != s.version
 
     fun micWhyText(why: String): String {
         val pkg = why.substringAfter(':').substringBefore('@')
