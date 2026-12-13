@@ -293,16 +293,16 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
             max = (s.limit - 1).coerceAtLeast(11)
         }
         val keepAlive = Prefs.get(requireContext()).keepAlive
-        findPreference<ListPreference>("AUTO_BYPASS")?.summary = when (s.auto) {
+        findPreference<ListPreference>("AUTO_BYPASS")?.showText(when (s.auto) {
             "screen" -> "插着电、电量 ≥ ${s.autoSoc}% 且亮屏时旁路；灭屏${offText(s.autoOffMin)}恢复按上限充电" +
                 if (keepAlive) "" else "\n⚠ 需要在主页开启「保持随时可唤起」，否则收不到亮灭屏"
             "plug" -> "插着电且电量 ≥ ${s.autoSoc}% 就旁路（不足时先充到 ${s.autoSoc}%）"
             else -> "关"
-        }
+        })
         findPreference<SeekBarPreference>("AUTO_BYPASS_SOC")?.isEnabled = s.auto != "off"
         findPreference<ListPreference>("AUTO_BYPASS_OFF_MIN")?.apply {
             isEnabled = s.auto == "screen"
-            summary = "灭屏${offText(s.autoOffMin)}恢复充电；亮屏时再旁路"
+            showText("灭屏${offText(s.autoOffMin)}恢复充电；亮屏时再旁路")
         }
         findPreference<SwitchPreferenceCompat>("ICON")?.summary = when {
             !s.iconCfg -> "已关闭"
@@ -313,6 +313,14 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
     }
 
     private fun offText(min: Int) = if (min <= 0) "后立即" else " $min 分钟后"
+
+    /**
+     * A ListPreference runs a summary set as text through String.format, where a "50% " throws and
+     * takes the page down with it; what a SummaryProvider returns is shown as it is.
+     */
+    private fun ListPreference.showText(text: String) {
+        if (summary?.toString() != text) summaryProvider = Preference.SummaryProvider<ListPreference> { text }
+    }
 
     private companion object {
         const val SWITCHING = "正在切换…"
