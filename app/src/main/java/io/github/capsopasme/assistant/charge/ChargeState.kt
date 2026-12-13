@@ -4,6 +4,9 @@ import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The last known state of the ChgCtl daemon, as pushed by its broadcast (on every change of mode,
@@ -65,10 +68,28 @@ object ChargeState {
     /** Milliseconds since the last update (Long.MAX_VALUE if never). */
     val age: Long get() = if (updatedAt == 0L) Long.MAX_VALUE else SystemClock.elapsedRealtime() - updatedAt
 
+    /** Counts pushes and reads: [state] stays silent when one equals what is already shown. */
+    private val updates = MutableStateFlow(0L)
+
     fun update(s: Snapshot) {
         updatedAt = SystemClock.elapsedRealtime()
         state.value = s
+        updates.update { it + 1 }
     }
+
+    /** Take before sending a command; [awaitUpdate] then only looks at what arrives afterwards. */
+    fun mark(): Long = updates.value
+
+    /**
+     * Waits for a push (or read) after [mark] that satisfies [match]. The module needs about 3 s
+     * to switch bypass off (two-step clear of the charging node); a status read during that time
+     * still shows the old state, so wait instead of reading after a fixed delay.
+     * false = nothing in time (the daemon refused, or the push was lost): read the state.
+     */
+    suspend fun awaitUpdate(mark: Long, timeoutMs: Long = 6_000, match: (Snapshot) -> Boolean): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            updates.first { it > mark && state.value?.let(match) == true }
+        } != null
 
     /** From a full CLI read. */
     fun fromStatus(st: ChgCtl.Status) {

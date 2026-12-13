@@ -1,7 +1,6 @@
 package io.github.capsopasme.assistant.charge
 
 import android.graphics.drawable.Icon
-import android.os.SystemClock
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import io.github.capsopasme.assistant.R
@@ -11,7 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -53,16 +51,15 @@ class BypassTileService : TileService() {
             return
         }
         val target = !s.bypass
-        val t0 = SystemClock.elapsedRealtime()
+        val mark = ChargeState.mark()
         ChargeState.assumeBypass(target)
         // AppScope: the command must go out even if the panel closes and this service is unbound
         AppScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching { ChgCtl.send(if (target) ChgCtl.Cmd.BYPASS_ON else ChgCtl.Cmd.BYPASS_OFF) }.getOrDefault(false)
             }
-            // no push since the tap (the daemon refused, or the push was lost): read the real state
-            delay(if (ok) 2_500 else 0)
-            if (!ok || ChargeState.updatedAt < t0 || ChargeState.current?.bypass != target) {
+            // the daemon's push confirms; no matching push (refused, or lost): read the real state
+            if (!ok || !ChargeState.awaitUpdate(mark) { it.bypass == target }) {
                 withContext(Dispatchers.IO) { runCatching { ChgCtl.status() } }
             }
         }
