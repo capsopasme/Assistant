@@ -2,6 +2,9 @@ package io.github.capsopasme.assistant
 
 import io.github.capsopasme.assistant.charge.ChargeState
 import io.github.capsopasme.assistant.charge.ChgCtl
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -68,7 +71,45 @@ class ChargeParseTest {
         assertEquals(60, s.autoSoc)
         assertEquals("31.5", s.tempC)
         assertNull(s.screen)
+        assertNull(s.smartLock)
         assertEquals("paused", s.toSnapshot().mode)
+    }
+
+    @Test
+    fun statusJsonSmartLock() {
+        // v1.4.0 adds two keys
+        val s = ChgCtl.Status.parse("""{"proto":2,"running":1,"mode":"bypass","bypass":1,"smart_lock":1,"locked":0}""")!!
+        assertEquals(true, s.smartLock)
+        assertFalse(s.locked)
+    }
+
+    private fun bypassSnapshot(on: Boolean) =
+        ChargeState.Snapshot.parse("proto=2\nmode=bypass\nbypass=${if (on) 1 else 0}\n")
+
+    @Test
+    fun awaitUpdateWaitsForTheDaemonNotForTheOptimisticCopy() = runBlocking {
+        ChargeState.update(bypassSnapshot(true))
+        val mark = ChargeState.mark()
+        ChargeState.assumeBypass(false)
+        assertFalse(ChargeState.awaitUpdate(mark, 50) { !it.bypass })
+        // a read while the module is still clearing shows the old state
+        ChargeState.update(bypassSnapshot(true))
+        assertFalse(ChargeState.awaitUpdate(mark, 50) { !it.bypass })
+        val waiting = async { ChargeState.awaitUpdate(mark, 5_000) { !it.bypass } }
+        yield()
+        ChargeState.update(bypassSnapshot(false))
+        assertTrue(waiting.await())
+    }
+
+    @Test
+    fun awaitUpdateSeesAPushEqualToTheOptimisticCopy() = runBlocking {
+        ChargeState.update(bypassSnapshot(true))
+        val mark = ChargeState.mark()
+        ChargeState.assumeBypass(false)
+        val waiting = async { ChargeState.awaitUpdate(mark, 2_000) { !it.bypass } }
+        yield()
+        ChargeState.update(bypassSnapshot(false))
+        assertTrue(waiting.await())
     }
 
     @Test

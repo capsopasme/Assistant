@@ -55,6 +55,9 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
     private var poll: Job? = null
     /** a long root task (calibration…) is running: no polling meanwhile */
     private var busy = false
+    /** the bypass state asked for and not yet confirmed by the daemon */
+    private var pendingBypass: Boolean? = null
+    private var bypassSeq = 0
     private val store = ConfigStore()
 
     /**
@@ -71,11 +74,12 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
         override fun getBoolean(key: String, defValue: Boolean): Boolean {
             val s = st ?: return defValue
             return when (key) {
-                "BYPASS" -> s.bypass
+                "BYPASS" -> pendingBypass ?: s.bypass
                 "BYPASS_OFF_ON_UNPLUG" -> s.offOnUnplug
                 "BYPASS_PERSIST" -> s.persist
                 "VIBRATE" -> s.vibrate
                 "ICON" -> s.iconCfg
+                "SMART_LOCK" -> s.smartLock == true
                 else -> defValue
             }
         }
@@ -103,10 +107,7 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
         override fun putBoolean(key: String, value: Boolean) {
             if (!writable) return
             if (key == "BYPASS") {
-                write("旁路供电") {
-                    val ok = ChgCtl.send(if (value) ChgCtl.Cmd.BYPASS_ON else ChgCtl.Cmd.BYPASS_OFF)
-                    RootShell.Result(if (ok) 0 else 1, if (ok) "" else "守护进程没有运行")
-                }
+                switchBypass(value)
             } else {
                 write(key) { ChgCtl.set(key, if (value) "1" else "0") }
             }
@@ -186,9 +187,34 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
         }
     }
 
+    /**
+     * Turning bypass off takes the module a few seconds, and a status read during that time still
+     * shows the old state (the switch would jump back). Keep showing what was asked for until the
+     * daemon's push says so, then read back.
+     */
+    private fun switchBypass(on: Boolean) {
+        if (view == null) return
+        val seq = ++bypassSeq
+        pendingBypass = on
+        findPreference<Preference>("BYPASS")?.summary = SWITCHING
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val mark = ChargeState.mark()
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { ChgCtl.send(if (on) ChgCtl.Cmd.BYPASS_ON else ChgCtl.Cmd.BYPASS_OFF) }.getOrDefault(false)
+                }
+                if (ok) ChargeState.awaitUpdate(mark) { it.bypass == on }
+                else if (isAdded) Toast.makeText(requireContext(), "旁路供电：守护进程没有运行", Toast.LENGTH_SHORT).show()
+            } finally {
+                if (seq == bypassSeq) pendingBypass = null
+            }
+            if (isAdded) refresh()
+        }
+    }
+
     private val editableKeys = listOf(
         "BYPASS", "LIMIT", "RESUME", "AUTO_BYPASS", "AUTO_BYPASS_SOC", "AUTO_BYPASS_OFF_MIN",
-        "BYPASS_FLOOR", "BYPASS_OFF_ON_UNPLUG", "BYPASS_PERSIST", "VIBRATE", "ICON",
+        "BYPASS_FLOOR", "BYPASS_OFF_ON_UNPLUG", "BYPASS_PERSIST", "VIBRATE", "SMART_LOCK", "ICON",
         "ch_icon_setup", "ch_icon_test", "ch_calibrate",
     )
 
@@ -226,7 +252,7 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
 
         store.syncing = true
         try {
-            findPreference<SwitchPreferenceCompat>("BYPASS")?.isChecked = s.bypass
+            findPreference<SwitchPreferenceCompat>("BYPASS")?.isChecked = pendingBypass ?: s.bypass
             findPreference<SeekBarPreference>("LIMIT")?.value = s.limit
             findPreference<SeekBarPreference>("RESUME")?.value = s.resume
             findPreference<ListPreference>("AUTO_BYPASS")?.value = s.auto
@@ -237,6 +263,12 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
             findPreference<SwitchPreferenceCompat>("BYPASS_PERSIST")?.isChecked = s.persist
             findPreference<SwitchPreferenceCompat>("VIBRATE")?.isChecked = s.vibrate
             findPreference<SwitchPreferenceCompat>("ICON")?.isChecked = s.iconCfg
+            findPreference<SwitchPreferenceCompat>("SMART_LOCK")?.apply {
+                isVisible = s.smartLock != null
+                isChecked = s.smartLock == true
+                summary = "持有停充目标期间只让 root 写充电节点，防止安全中心重启时解除停充。" +
+                    "同一节点上的其它小米充电功能也会暂时改不了" + if (s.locked) "\n当前已锁定" else ""
+            }
         } finally {
             store.syncing = false
         }
@@ -244,6 +276,7 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
         findPreference<SwitchPreferenceCompat>("BYPASS")?.apply {
             isEnabled = s.switchType != "discharge" && s.switch != "none"
             summary = when {
+                pendingBypass != null -> SWITCHING
                 s.switchType == "discharge" -> "当前开关会让电池放电，不能旁路（请校准）"
                 s.bypass && !s.plugged -> "待命：插上充电器后生效"
                 s.bypass && s.mode == "floor" -> "电量低于保底 ${s.floor}%，先充到保底再旁路"
@@ -280,6 +313,10 @@ class ChargeSettingsFragment : PreferenceFragmentCompat() {
     }
 
     private fun offText(min: Int) = if (min <= 0) "后立即" else " $min 分钟后"
+
+    private companion object {
+        const val SWITCHING = "正在切换…"
+    }
 
     private fun iconSetup() {
         longTask("正在生成图标配置…") {

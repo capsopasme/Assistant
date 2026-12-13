@@ -84,6 +84,12 @@
             app:key="VIBRATE"
             app:summary="开 = 一次重击，关 = 双击，被拒绝 = 闷响"
             app:title="切换旁路时震动" />
+        <!-- ChgCtl ≥ v1.4.0; shown only when the module reports the setting -->
+        <SwitchPreferenceCompat
+            app:iconSpaceReserved="false"
+            app:isPreferenceVisible="false"
+            app:key="SMART_LOCK"
+            app:title="锁住充电节点" />
     </PreferenceCategory>
 
     <PreferenceCategory app:key="cat_icon" app:title="状态栏图标" app:iconSpaceReserved="false">

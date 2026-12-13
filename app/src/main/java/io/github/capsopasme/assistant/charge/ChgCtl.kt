@@ -63,6 +63,10 @@ object ChgCtl {
         val iconOk: Boolean,
         val vibrate: Boolean,
         val nightCharging: Boolean,
+        /** the SMART_LOCK setting; null = the module has none (ChgCtl < v1.4.0) */
+        val smartLock: Boolean?,
+        /** the charging node is locked right now */
+        val locked: Boolean,
     ) {
         val plugged get() = usb || wireless
         val supported get() = proto >= PROTO
@@ -109,6 +113,8 @@ object ChgCtl {
                     iconOk = b("icon_ok"),
                     vibrate = b("vibrate"),
                     nightCharging = o.optString("night_charging") == "1",
+                    smartLock = if (o.has("smart_lock")) b("smart_lock") else null,
+                    locked = b("locked"),
                 )
             }.getOrNull()
         }
