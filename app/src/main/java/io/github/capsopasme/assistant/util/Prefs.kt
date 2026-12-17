@@ -78,6 +78,8 @@ class Prefs(context: Context) {
     val gestureShot get() = sp.getBoolean(KEY_GESTURE_SHOT, true)
     /** long press on the gesture line (statusbar_dt2s) → the assistant */
     val gestureNav get() = sp.getBoolean(KEY_GESTURE_NAV, true)
+    /** double tap on the gesture line (statusbar_dt2s ≥ 2.4.0) → an idea note */
+    val gestureNote get() = sp.getBoolean(KEY_GESTURE_NOTE, true)
     /** a thumbnail of the masked screenshot in the corner, tap to edit */
     val shotThumb get() = sp.getBoolean(KEY_SHOT_THUMB, true)
     /** the user's own words that are always masked (one per line or separated by spaces / commas) */
@@ -165,6 +167,7 @@ class Prefs(context: Context) {
         const val KEY_SCREEN_IMAGE = "screen_image"
         const val KEY_GESTURE_SHOT = "gesture_shot"
         const val KEY_GESTURE_NAV = "gesture_nav_assist"
+        const val KEY_GESTURE_NOTE = "gesture_nav_note"
         const val KEY_SHOT_THUMB = "shot_thumb"
         const val KEY_SHOT_KEYWORDS = "shot_keywords"
 

@@ -146,6 +146,17 @@
             app:key="gesture_nav_assist"
             app:summary="长按屏幕底部的手势提示线约半秒，和长按电源键一样打开助手（全屏视频、游戏里和输入法弹出时不响应）"
             app:title="长按手势线：唤起助手" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="gesture_nav_note"
+            app:summary="双击手势提示线（模块 v2.4.0 起），直接说出想法，停顿 3 秒自动记下。只存在本机，不发给大模型"
+            app:title="双击手势线：记灵感" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="ideas"
+            app:summary="查看、复制、删除"
+            app:title="记下的灵感" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="大模型" app:iconSpaceReserved="false">

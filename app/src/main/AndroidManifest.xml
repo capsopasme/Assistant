@@ -417,13 +417,14 @@
             </intent-filter>
         </receiver>
 
-        <!-- statusbar_dt2s: long press on the gesture line → the assistant -->
+        <!-- statusbar_dt2s: gesture line, long press → the assistant, double tap → an idea note -->
         <receiver
             android:name=".vis.AssistTriggerReceiver"
             android:exported="true"
             android:permission="io.github.capsopasme.assistant.permission.GESTURE">
             <intent-filter>
                 <action android:name="io.github.capsopasme.assistant.action.ASSIST" />
+                <action android:name="io.github.capsopasme.assistant.action.NOTE" />
             </intent-filter>
         </receiver>
 

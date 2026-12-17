@@ -33,6 +33,9 @@ import io.github.capsopasme.assistant.util.Marks
 import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.util.SecretDataStore
 import io.github.capsopasme.assistant.voice.VoiceInput
+import io.github.capsopasme.assistant.idea.IdeaStore
+import io.github.capsopasme.assistant.idea.IdeaText
+import io.github.capsopasme.assistant.memory.Memory
 import io.github.capsopasme.assistant.memory.MemoryStore
 import io.github.capsopasme.assistant.chat.ChatHistoryActivity
 import io.github.capsopasme.assistant.chat.ChatHistoryStore
@@ -103,6 +106,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("ocr_bench") { runOcrBench() }
         click("shot_report_share") { shareShotReport() }
         click("memory") { showMemory() }
+        click("ideas") { showIdeas() }
         click("chat_history_manage") { startActivity(Intent(requireContext(), ChatHistoryActivity::class.java)) }
         findPreference<Preference>(Prefs.KEY_CHAT_KEEP)?.setOnPreferenceChangeListener { _, value ->
             // fewer kept: the oldest go now, not with the next conversation
@@ -165,6 +169,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {
             updateMemorySummary(withContext(Dispatchers.IO) { runCatching { MemoryStore.get(ctx).count() }.getOrDefault(0) })
+            updateIdeasSummary(withContext(Dispatchers.IO) { runCatching { IdeaStore.get(ctx).count() }.getOrDefault(0) })
             val chats = withContext(Dispatchers.IO) { runCatching { ChatHistoryStore.get(ctx).count() }.getOrDefault(0) }
             findPreference<Preference>("chat_history_manage")?.summary = if (chats == 0) "还没有记录" else "$chats 段对话 · 搜索、复制、删除"
         }
@@ -228,6 +233,62 @@ class SettingsFragment : PreferenceFragmentCompat() {
                     ?.setPrimaryClip(android.content.ClipData.newPlainText("断流日志", text))
             }
             .setNegativeButton("关闭", null).show()
+    }
+
+    /** the spoken ideas: tap one to copy or delete it */
+    private fun showIdeas() {
+        val ctx = requireContext()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val store = IdeaStore.get(ctx)
+            val list = withContext(Dispatchers.IO) { store.all() }
+            updateIdeasSummary(list.size)
+            if (list.isEmpty()) {
+                MaterialAlertDialogBuilder(ctx).setTitle("记下的灵感")
+                    .setMessage("还没有。双击屏幕底部的手势提示线，直接说出来就行（需要状态栏手势模块 v2.4.0）。")
+                    .setPositiveButton("好", null).show()
+                return@launch
+            }
+            val items = list.map { "${it.text}\n${Memory(it.id, "", "", it.created).whenText()}" }.toTypedArray()
+            MaterialAlertDialogBuilder(ctx).setTitle("记下的灵感（${list.size}）")
+                .setItems(items) { _, which ->
+                    val idea = list[which]
+                    MaterialAlertDialogBuilder(ctx).setTitle(Memory(idea.id, "", "", idea.created).whenText())
+                        .setMessage(idea.text)
+                        .setPositiveButton("复制") { _, _ -> copyIdeas(idea.text) }
+                        .setNegativeButton("删除") { _, _ ->
+                            MaterialAlertDialogBuilder(ctx).setMessage("删除这条灵感？无法恢复。")
+                                .setPositiveButton("删除") { _, _ ->
+                                    viewLifecycleOwner.lifecycleScope.launch {
+                                        withContext(Dispatchers.IO) { store.delete(idea.id) }
+                                        showIdeas()
+                                    }
+                                }
+                                .setNegativeButton("取消") { _, _ -> showIdeas() }.show()
+                        }
+                        .setNeutralButton("返回") { _, _ -> showIdeas() }.show()
+                }
+                .setPositiveButton("复制全部") { _, _ -> copyIdeas(IdeaText.export(list)) }
+                .setNeutralButton("全部清空") { _, _ ->
+                    MaterialAlertDialogBuilder(ctx).setMessage("清空全部 ${list.size} 条灵感？无法恢复。")
+                        .setPositiveButton("清空") { _, _ ->
+                            viewLifecycleOwner.lifecycleScope.launch {
+                                withContext(Dispatchers.IO) { store.clear() }
+                                updateIdeasSummary(0)
+                            }
+                        }
+                        .setNegativeButton("取消", null).show()
+                }
+                .setNegativeButton("关闭", null).show()
+        }
+    }
+
+    private fun copyIdeas(text: String) {
+        requireContext().getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("灵感", text))
+    }
+
+    private fun updateIdeasSummary(n: Int) {
+        findPreference<Preference>("ideas")?.summary = if (n == 0) "还没有记录" else "$n 条 · 查看、复制、删除"
     }
 
     private fun updateMemorySummary(n: Int) {
