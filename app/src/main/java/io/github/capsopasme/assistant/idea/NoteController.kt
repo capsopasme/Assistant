@@ -50,7 +50,7 @@ import kotlinx.coroutines.launch
  * reach a model or a local command — whatever is said is only written down.
  *
  * Whatever closes the card (a tap outside, home, the screen going off) keeps what was heard;
- * only "丢弃" throws it away.
+ * only "丢弃" throws it away. "全部" keeps it too, then shows the list ([IdeasActivity]).
  */
 class NoteController(
     private val context: Context,
@@ -79,6 +79,10 @@ class NoteController(
     private var finishing = false
     /** saved or thrown away: closing must not save again */
     private var done = false
+    /** the idea is in the database */
+    private var stored = false
+    /** "全部" was tapped: the list follows once what was said is saved */
+    private var toList = false
     private var disposed = false
     private var started = false
     private var starting = false
@@ -97,6 +101,7 @@ class NoteController(
         card.setOnClickListener { /* swallow taps on the card itself */ }
         root.findViewById<View>(R.id.save).setOnClickListener { finish() }
         root.findViewById<View>(R.id.discard).setOnClickListener { discard() }
+        root.findViewById<View>(R.id.all).setOnClickListener { showAll() }
         mic.setOnClickListener {
             // done talking = save; after typing or a failure, the button dictates (more)
             if (VoiceInput.isListening && !typing) finish() else startListening()
@@ -289,12 +294,37 @@ class NoteController(
         }
     }
 
+    /** "全部": keep what was said, then show the list. */
+    private fun showAll() {
+        if (disposed) return
+        if (done) {
+            // saved and about to close, or still being written
+            if (stored) openList() else toList = true
+            return
+        }
+        toList = true
+        if (finishing) return
+        // a sentence still on its way is worth waiting for; without one there is nothing to wait for
+        if (VoiceInput.isListening && (typing || partialPending || lastLoudAt > lastFinalAt)) finish() else save()
+    }
+
+    /** Started while the card is still up (a visible window may start activities), then it closes. */
+    private fun openList() {
+        try {
+            context.startActivity(IdeasActivity.intent(context))
+        } catch (e: Exception) {
+            Log.w(TAG, "could not open the list", e)
+            Toast.makeText(context.applicationContext, "打不开列表，可在设置里查看", Toast.LENGTH_SHORT).show()
+        }
+        host.close()
+    }
+
     private fun save() {
         if (disposed || done) return
         val text = input.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) {
             done = true
-            host.close()
+            if (toList) openList() else host.close()
             return
         }
         done = true
@@ -308,6 +338,12 @@ class NoteController(
         val saved = store(app, text)
         host.scope.launch {
             val chime = if (saved.await()) {
+                stored = true
+                // the list itself shows it was saved: no chime, no wait
+                if (toList) {
+                    openList()
+                    return@launch
+                }
                 status.text = "已记下 ✓"
                 Feedback.success(context, root)
             } else {

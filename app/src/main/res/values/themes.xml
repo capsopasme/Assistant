@@ -21,6 +21,15 @@
         <item name="android:windowAnimationStyle">@style/PanelAnimation</item>
     </style>
 
+    <!-- IdeasActivity: only its dialogs are seen, over whatever was there -->
+    <style name="Theme.Assistant.Ideas">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
     <!-- ShareActivity: never seen; no window animation, no dim, nothing drawn -->
     <style name="Theme.Assistant.Share" parent="@android:style/Theme.Translucent.NoTitleBar">
         <item name="android:windowAnimationStyle">@null</item>
