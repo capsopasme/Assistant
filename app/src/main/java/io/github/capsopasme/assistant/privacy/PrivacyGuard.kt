@@ -256,6 +256,8 @@ object PrivacyGuard {
     // --- cameras ----------------------------------------------------------------------------------
 
     private suspend fun camera(ctx: Context, block: Boolean): Result {
+        // switched by hand: restarts are counted afresh
+        restops.clear()
         val users = users()
         resetSavedUids(ctx)
         if (block) {
@@ -491,8 +493,8 @@ object PrivacyGuard {
     /**
      * From [PrivacyWatch]: cameras became available while cut off. Either the camera that kept the
      * cut-off waiting was closed, or something started the HAL again: stop it (again). Restarts are
-     * fought at most 3 times in 10 minutes, then left alone (the privacy toggle still blacks out
-     * every camera) — no tug-of-war with the system.
+     * fought at most 3 times in 10 minutes (a switch by hand starts the count again), then left
+     * alone (the privacy toggle still blacks out every camera) — no tug-of-war with the system.
      */
     suspend fun onCamerasAvailable(ctx: Context) {
         val app = ctx.applicationContext
@@ -510,21 +512,46 @@ object PrivacyGuard {
                 if (restops.size >= 3) {
                     if (note(app, Shield.CAMERA) != STOP_FIGHTING) {
                         setNote(app, Shield.CAMERA, STOP_FIGHTING)
-                        PrivacyLog.add(app, "摄像头：相机服务 10 分钟内被拉起 3 次以上，不再停止它（隐私开关仍让所有相机只有黑画面）")
+                        PrivacyLog.add(app, "摄像头：相机服务 10 分钟内被拉起 3 次以上，不再停止它（隐私开关仍让所有相机只有黑画面）；${restartSource(hals)}")
                         PrivacyWatch.toast(app, "相机服务反复被系统拉起，已停止对抗：摄像头仍然只有黑画面")
                     }
                     return
                 }
                 restops.addLast(now)
                 halStartedAt = SystemClock.elapsedRealtime()
-                val who = RootShell.run("dmesg 2>/dev/null | grep -iE 'control message.*(camera|provider)' | tail -2", 4_000).out.trim()
-                PrivacyLog.add(app, "摄像头：相机服务被重新拉起（${running.joinToString()}），再次停止" + if (who.isNotEmpty()) "；来源：$who" else "")
+                // asked while the HAL still runs: whoever wanted it is still connected
+                PrivacyLog.add(app, "摄像头：相机服务被重新拉起（${running.joinToString()}），再次停止；${restartSource(hals)}")
             }
             cutCameras(app, hals, reason = if (pending) "相机已关闭，继续断流" else "被拉起后再次断流")
         }
     }
 
     private const val STOP_FIGHTING = "已遮黑（相机服务被反复拉起）"
+
+    /**
+     * For the log: the request that made init start the camera HAL again, and for a HIDL interface
+     * the processes connected to it. A HAL can be started on demand by the name of any interface it
+     * serves (Xiaomi's bgservice lives in it), so our own stop commands tell nothing. Only run when
+     * that happens, never on a timer; reads only.
+     */
+    private suspend fun restartSource(hals: List<String>): String {
+        val dmesg = RootShell.run(
+            "dmesg 2>/dev/null | grep -E 'init: (starting service |Control message: Processed ctl\\.(interface_)?start )' | tail -n 200",
+            4_000,
+        ).out
+        val requests = PrivacyParse.startRequests(dmesg, hals)
+        if (requests.isEmpty()) return "启动请求：系统日志里没查到"
+        val wanted = PrivacyParse.hidlNames(requests)
+        val res = StringBuilder("启动请求：").append(requests.joinToString("；"))
+        if (wanted.isNotEmpty()) {
+            val out = RootShell.run(
+                "timeout 4 lshal -icm 2>/dev/null | grep -F " + wanted.joinToString(" ") { "-e " + RootShell.q(it) },
+                6_000,
+            ).out
+            res.append("；调用方：").append(PrivacyParse.hidlClients(out, wanted).ifEmpty { "没看到" })
+        }
+        return res.toString()
+    }
 
     // --- location ---------------------------------------------------------------------------------
 
@@ -667,8 +694,15 @@ object PrivacyGuard {
             if (hals.isNotEmpty() && svcStates(hals).values.any { it == "running" }) {
                 PrivacyLog.add(app, "摄像头：$reason 后相机服务在运行，断流")
                 mutex.withLock { if (wanted(app, Shield.CAMERA)) cutCameras(app, hals, reason) }
-            } else if (hals.isNotEmpty() && note(app, Shield.CAMERA) == null) {
-                setNote(app, Shield.CAMERA, "已断流")
+            } else if (hals.isNotEmpty()) {
+                // stopped (the boot script did it): a note from before, "kept being restarted"
+                // included, no longer holds. Unknown state (no answer): leave the note.
+                mutex.withLock {
+                    val states = svcStates(hals)
+                    if (wanted(app, Shield.CAMERA) && hals.all { states[it] == "stopped" } && note(app, Shield.CAMERA) != "已断流") {
+                        setNote(app, Shield.CAMERA, "已断流")
+                    }
+                }
             }
         }
         if (wanted(app, Shield.MIC)) {

@@ -114,6 +114,32 @@ object PrivacyParse {
             pid.takeIf { "camera" in name && "provider" in name && !Regex("external|uvc|virtual|usb").containsMatchIn(name) }
         }
 
+    /**
+     * What made init start one of [services] last: from `dmesg` lines "starting service 'X'..." and
+     * "Control message: Processed ctl.…start for …", the control messages right after the last
+     * start of X, timestamps and repeats removed.
+     */
+    fun startRequests(dmesg: String, services: List<String>): List<String> {
+        val lines = dmesg.lines()
+        val at = lines.indexOfLast { l -> services.any { "starting service '$it'" in l } }
+        if (at < 0) return emptyList()
+        return lines.drop(at + 1)
+            .takeWhile { "Control message: Processed " in it }
+            .map { it.substringAfter("Control message: Processed ").trim() }
+            .distinct().take(3)
+    }
+
+    /** the HIDL interfaces ("pkg@1.0::IName/instance") asked for by name in those requests */
+    fun hidlNames(requests: List<String>): List<String> =
+        requests.mapNotNull { Regex("^ctl\\.interface_start for '([^']+::[^']+)'").find(it)?.groupValues?.get(1) }.distinct()
+
+    /** the client column of `lshal -icm` lines for [names]; empty when no process is connected */
+    fun hidlClients(lshal: String, names: List<String>): String =
+        lshal.lines().mapNotNull { line ->
+            val cols = line.trim().split(Regex("\\s+"), limit = 2)
+            cols.getOrNull(1)?.takeIf { cols[0] in names }?.trim()?.replace(Regex("\\s+"), " ")
+        }.distinct().joinToString("；")
+
     /** "interface" lines of an init .rc service block → short names of what the process also serves */
     fun rcInterfaces(rc: String): List<String> =
         Regex("^\\s*interface\\s+(?:aidl\\s+)?(\\S+)", RegexOption.MULTILINE).findAll(rc)

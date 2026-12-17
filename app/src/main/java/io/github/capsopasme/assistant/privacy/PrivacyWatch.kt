@@ -70,7 +70,9 @@ object PrivacyWatch {
                     camJob?.cancel()
                     camJob = AppScope.launch {
                         delay(800)
-                        PrivacyGuard.onCamerasAvailable(ctx)
+                        // its own job: a later callback must not cancel a cut half way (it waits
+                        // its turn and then finds nothing left to do)
+                        AppScope.launch { PrivacyGuard.onCamerasAvailable(ctx) }
                     }
                 }
             }

@@ -106,6 +106,40 @@ class PrivacyParseTest {
         assertEquals(false, PrivacyParse.sensorToggle(other, "microphone"))
     }
 
+    @Test fun cameraHalStartRequests() {
+        val bg = "vendor.xiaomi.hardware.bgservice@1.0::IBGService/default"
+        val from = "from pid: 1401 (/system/system_ext/bin/hwservicemanager)"
+        // as on the Xiaomi 13: bgservice asked for twice, right after each start
+        val dmesg = listOf(
+            "[64874.360202] init: Control message: Processed ctl.start for 'vendor.camera-provider' from pid: 31096 (setprop ctl.start vendor.camera-provider)",
+            "[64878.834625] init: starting service 'vendor.camera-provider'...",
+            "[64878.839738] init: Control message: Processed ctl.interface_start for '$bg' $from",
+            "[64878.840236] init: Control message: Processed ctl.interface_start for '$bg' $from",
+            "[64879.000000] init: starting service 'other'...",
+            "[64879.000100] init: Control message: Processed ctl.start for 'other' from pid: 1 (x)",
+        ).joinToString("\n")
+        val req = PrivacyParse.startRequests(dmesg, listOf("vendor.camera-provider"))
+        assertEquals(listOf("ctl.interface_start for '$bg' $from"), req)
+        assertEquals(listOf(bg), PrivacyParse.hidlNames(req))
+        assertTrue(PrivacyParse.startRequests(dmesg, listOf("vendor.nothing")).isEmpty())
+        // a plain setprop start names no interface
+        val byName = PrivacyParse.startRequests(
+            "[1.0] init: starting service 'vendor.camera-provider'...\n" +
+                "[1.1] init: Control message: Processed ctl.start for 'vendor.camera-provider' from pid: 2 (setprop)",
+            listOf("vendor.camera-provider"),
+        )
+        assertEquals(1, byName.size)
+        assertTrue(PrivacyParse.hidlNames(byName).isEmpty())
+    }
+
+    @Test fun hidlClients() {
+        val bg = "vendor.xiaomi.hardware.bgservice@1.0::IBGService/default"
+        assertEquals("", PrivacyParse.hidlClients("$bg\n", listOf(bg)))
+        assertEquals("", PrivacyParse.hidlClients("$bg   \n", listOf(bg)))
+        assertEquals("com.example.app;system_server", PrivacyParse.hidlClients("$bg    com.example.app;system_server\n", listOf(bg)))
+        assertEquals("com.example.app", PrivacyParse.hidlClients("$bg\tcom.example.app\n", listOf(bg)))
+    }
+
     @Test fun keyValues() {
         val kv = PrivacyParse.keyValues("wifi_scan_always_enabled=1\nble_scan_always_enabled=null\nassisted_gps_enabled=0\n")
         assertEquals("1", kv["wifi_scan_always_enabled"])
