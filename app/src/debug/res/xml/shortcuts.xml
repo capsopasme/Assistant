@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- as main/res/xml/shortcuts.xml, with the debug build's applicationId -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ideas"
+        android:icon="@drawable/ic_shortcut_ideas"
+        android:shortcutShortLabel="@string/ideas_title">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="io.github.capsopasme.assistant.idea.IdeasActivity"
+            android:targetPackage="io.github.capsopasme.assistant.debug" />
+    </shortcut>
+</shortcuts>

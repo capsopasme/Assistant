@@ -125,7 +125,20 @@
                 <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- long press on the icon: the ideas list -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- the spoken ideas; no affinity, so opening it never clears or raises the settings task -->
+        <activity
+            android:name=".idea.IdeasActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/ideas_title"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Assistant.Ideas" />
 
         <!-- the assistant panel; also answers the plain ASSIST intent -->
         <activity
