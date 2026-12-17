@@ -8,6 +8,7 @@ import android.view.View
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import io.github.capsopasme.assistant.R
+import io.github.capsopasme.assistant.idea.NoteController
 import io.github.capsopasme.assistant.ocr.OcrController
 import io.github.capsopasme.assistant.ocr.OcrLauncher
 import io.github.capsopasme.assistant.panel.PanelController
@@ -101,11 +102,12 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
     private var panel: PanelController? = null
     private var ocr: OcrController? = null
     private var editor: ShotEditor? = null
+    private var note: NoteController? = null
     private var root: FrameLayout? = null
     private var closing = false
     private var permissionPending = false
 
-    /** What the window shows is decided per show: the panel (power key) or OCR (status bar gesture). */
+    /** What the window shows is decided per show: the panel (power key), OCR or an idea note (gestures). */
     override fun onCreateContentView(): View = FrameLayout(context).also { root = it }
 
     /** the panel is showing (not OCR) */
@@ -139,7 +141,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
             // over the darkened frame the status bar icons must be light
             if (ocrMode || shotMode) WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightStatusBars = false
         }
-        if (ocrMode) showOcr() else if (shotMode) showShot() else {
+        if (ocrMode) showOcr() else if (shotMode) showShot() else if (mode == AssistTriggerReceiver.MODE_NOTE) showNote() else {
             showPanel()
             if (mode == ShareActivity.MODE_SHARE) panel?.takeInbox()
         }
@@ -167,6 +169,11 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
             editor = null
             root?.removeAllViews()
         }
+        // the power key during a note: what was said is saved, the panel takes over
+        if (note != null) {
+            disposeNote()
+            root?.removeAllViews()
+        }
         val host = root ?: return
         if (panel == null) {
             val themed = ContextThemeWrapper(context, R.style.Theme_Assistant)
@@ -179,13 +186,34 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         panel?.onShown()
     }
 
+    /** double tap on the gesture line: the idea card, on its own (nothing in it reaches a model) */
+    private fun showNote() {
+        if (note != null) return
+        // the receiver only shows it when nothing else is up
+        if (panel != null || ocr != null || editor != null) return
+        KeepAliveService.sync(context)
+        val host = root ?: return
+        val themed = ContextThemeWrapper(context, R.style.Theme_Assistant)
+        val view = LayoutInflater.from(themed).inflate(R.layout.note_card, host, false)
+        view.setBackgroundColor(0x52000000)
+        host.removeAllViews()
+        host.addView(view)
+        note = NoteController(themed, view, this).also { it.onShown() }
+    }
+
+    private fun disposeNote() {
+        note?.dispose()
+        note = null
+    }
+
     private fun showOcr() {
         val shot = OcrLauncher.takeShot()
         val host = root
         if (shot == null || host == null) {
-            if (panel == null && ocr == null) close()
+            if (panel == null && ocr == null && note == null) close()
             return
         }
+        disposeNote()
         panel?.dispose()
         panel = null
         ocr?.dispose()
@@ -200,10 +228,11 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         val shot = MaskedShot.current?.takeIf { it.editing && !it.bmp.isRecycled }
         val host = root
         if (shot == null || host == null) {
-            if (panel == null && ocr == null && editor == null) close()
+            if (panel == null && ocr == null && editor == null && note == null) close()
             return
         }
         if (editor?.shot === shot) return // shown again for the same screenshot
+        disposeNote()
         panel?.dispose()
         panel = null
         ocr?.dispose()
@@ -223,6 +252,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         if (closing) return
         closing = true
         if (active === this) active = null
+        disposeNote()
         panel?.dispose()
         ocr?.dispose()
         editor?.dispose()
@@ -232,6 +262,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
 
     override fun onDestroy() {
         if (active === this) active = null
+        disposeNote()
         panel?.dispose()
         ocr?.dispose()
         editor?.dispose()
@@ -251,6 +282,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
             if (!closing) {
                 setUiEnabled(true)
                 panel?.refocus()
+                note?.refocus()
             }
         }
     }
