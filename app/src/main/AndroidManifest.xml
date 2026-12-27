@@ -19,6 +19,11 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- granted by the setup: exempts the panel from background-start limits -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- weather notifications: asked for when the first one is switched on -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- weather for where the phone is: asked for when "跟随当前位置" is switched on -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- brightness / auto-rotate without root, if granted -->
     <uses-permission
         android:name="android.permission.WRITE_SETTINGS"
@@ -55,6 +60,8 @@
         android:protectionLevel="signature" />
 
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
 
@@ -286,6 +293,36 @@
             android:exported="false"
             android:label="对话历史"
             android:theme="@style/Theme.Assistant.Settings" />
+
+        <!-- the forecast; opened by the weather notifications and from the settings -->
+        <activity
+            android:name=".weather.WeatherActivity"
+            android:exported="false"
+            android:label="@string/weather_title"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Assistant.Settings" />
+
+        <activity
+            android:name=".weather.WeatherSettingsActivity"
+            android:exported="false"
+            android:label="@string/weather_title"
+            android:theme="@style/Theme.Assistant.Settings"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+
+        <!-- the periodic refresh, run by the system when it suits the battery -->
+        <service
+            android:name=".weather.WeatherJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- the daily forecast's alarm; the time zone changed (an exempted broadcast) -->
+        <receiver
+            android:name=".weather.WeatherReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- caption settings; long-pressing the caption tile opens it -->
         <activity

@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="天气" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather_open"
+            app:title="查看天气" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather_place_pick"
+            app:title="地点" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="weather_follow"
+            app:summary="用系统已有的大致位置（基站 / WLAN，不开 GPS），移动超过 3 公里才更换。定位关闭或「定位深禁」时沿用上一个地点"
+            app:title="跟随当前位置" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="和风天气账户（JWT 认证）" app:iconSpaceReserved="false">
+        <EditTextPreference
+            app:iconSpaceReserved="false"
+            app:key="weather_host"
+            app:title="API Host" />
+        <EditTextPreference
+            app:iconSpaceReserved="false"
+            app:key="weather_developer"
+            app:title="开发者 ID" />
+        <EditTextPreference
+            app:iconSpaceReserved="false"
+            app:key="weather_project"
+            app:title="项目 ID" />
+        <EditTextPreference
+            app:iconSpaceReserved="false"
+            app:key="weather_credential"
+            app:title="凭据 ID" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather_key_import"
+            app:title="私钥" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather_test"
+            app:summary="用上面的信息请求一次，出错时说明原因"
+            app:title="测试连接" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="自动刷新" app:iconSpaceReserved="false">
+        <ListPreference
+            app:defaultValue="60"
+            app:entries="@array/weather_interval_labels"
+            app:entryValues="@array/weather_interval_values"
+            app:iconSpaceReserved="false"
+            app:key="weather_interval"
+            app:title="刷新间隔" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather_status"
+            app:selectable="false"
+            app:title="状态" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="通知" app:iconSpaceReserved="false">
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="weather_daily"
+            app:summary="每天一条：天气、气温、降水概率、明显升降温、大风"
+            app:title="每日天气预报" />
+        <Preference
+            app:dependency="weather_daily"
+            app:iconSpaceReserved="false"
+            app:key="weather_daily_time"
+            app:title="预报时间" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="weather_rain"
+            app:summary="未来两小时内要下雨或下雪时提醒，同一场雨只提醒一次（分钟级降水只覆盖中国大陆）"
+            app:title="降水提醒" />
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:dependency="weather_rain"
+            app:iconSpaceReserved="false"
+            app:key="weather_rain_quiet"
+            app:summary="23:00–7:00 不提醒降水，也不为它联网"
+            app:title="夜间不提醒降水" />
+        <SwitchPreferenceCompat
+            app:defaultValue="false"
+            app:iconSpaceReserved="false"
+            app:key="weather_alerts"
+            app:summary="气象部门发布的预警。同一预警的更新只替换原来的通知，级别升高才再次响铃；解除或过期后自动消失。夜间蓝色、黄色预警不响"
+            app:title="灾害预警" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather_channels"
+            app:title="通知权限与铃声" />
+        <Preference
+            app:iconSpaceReserved="false"
+            app:isPreferenceVisible="false"
+            app:key="weather_keepalive"
+            app:summary="有了通知权限，「保持随时可唤起」的常驻通知会露出来。点这里再试一次自动隐藏；不行就在系统设置里关掉「保持可唤起」这一类"
+            app:title="隐藏助手的常驻通知" />
+    </PreferenceCategory>
+</PreferenceScreen>

@@ -33,6 +33,12 @@ import io.github.capsopasme.assistant.util.Marks
 import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.util.SecretDataStore
 import io.github.capsopasme.assistant.voice.VoiceInput
+import io.github.capsopasme.assistant.weather.WeatherPlaces
+import io.github.capsopasme.assistant.weather.WeatherPrefs
+import io.github.capsopasme.assistant.weather.WeatherRepo
+import io.github.capsopasme.assistant.weather.WeatherSettingsActivity
+import io.github.capsopasme.assistant.weather.WeatherStore
+import io.github.capsopasme.assistant.weather.WeatherText
 import io.github.capsopasme.assistant.idea.IdeaStore
 import io.github.capsopasme.assistant.idea.IdeasActivity
 import io.github.capsopasme.assistant.memory.MemoryStore
@@ -95,6 +101,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         click("status_voice") { applySetup() }
         click("autostart") { openFirst(*AssistantSetup.autostartIntents(requireContext()).toTypedArray()) }
         click("open_panel") { startActivity(Intent(requireContext(), PanelActivity::class.java)) }
+        click("weather") { startActivity(Intent(requireContext(), WeatherSettingsActivity::class.java)) }
         click("charge") { startActivity(Intent(requireContext(), ChargeSettingsActivity::class.java)) }
         click("record") { startActivity(Intent(requireContext(), RecordSettingsActivity::class.java)) }
         click("translate") { startActivity(Intent(requireContext(), TranslateSettingsActivity::class.java)) }
@@ -167,11 +174,21 @@ class SettingsFragment : PreferenceFragmentCompat() {
         refreshTranslate()
         val ctx = requireContext()
         viewLifecycleOwner.lifecycleScope.launch {
+            findPreference<Preference>("weather")?.summary = withContext(Dispatchers.IO) { runCatching { weatherSummary(ctx) }.getOrNull() }
+                ?: "和风天气：预报、降水提醒、灾害预警"
             updateMemorySummary(withContext(Dispatchers.IO) { runCatching { MemoryStore.get(ctx).count() }.getOrDefault(0) })
             updateIdeasSummary(withContext(Dispatchers.IO) { runCatching { IdeaStore.get(ctx).count() }.getOrDefault(0) })
             val chats = withContext(Dispatchers.IO) { runCatching { ChatHistoryStore.get(ctx).count() }.getOrDefault(0) }
             findPreference<Preference>("chat_history_manage")?.summary = if (chats == 0) "还没有记录" else "$chats 段对话 · 搜索、复制、删除"
         }
+    }
+
+    private fun weatherSummary(ctx: android.content.Context): String? {
+        if (!WeatherPrefs(ctx).configured) return null
+        if (WeatherStore.get(ctx).halted) return "⚠ 已停止自动更新：${WeatherStore.get(ctx).lastError}"
+        val s = WeatherRepo.snapshot(ctx, WeatherPlaces.known(ctx) ?: return null)
+        val now = s.now ?: return null
+        return "${s.place.name} ${now.text} ${now.temp}°C（${WeatherText.ago(s.nowAt, System.currentTimeMillis())}）"
     }
 
     /** what the assistant was asked to remember: tap one to delete it */

@@ -100,6 +100,9 @@ android {
             excludes += setOf(
                 "/META-INF/*.version",
                 "/META-INF/androidx/**",
+                // Bouncy Castle: tables for post-quantum algorithms (megabytes), and its OSGi / provider metadata
+                "/org/bouncycastle/**",
+                "/META-INF/versions/**",
                 "/DebugProbesKt.bin",
                 "/kotlin-tooling-metadata.json",
             )
@@ -135,6 +138,8 @@ dependencies {
     implementation(libs.androidx.preference)
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.material)
+    // Ed25519 signatures for the weather service's tokens; only those classes are left after R8
+    implementation(libs.bouncycastle)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

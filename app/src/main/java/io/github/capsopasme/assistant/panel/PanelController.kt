@@ -762,9 +762,11 @@ class PanelController(
         memoryCommand(text, allowRecall = !screenWords)?.let { return it }
         val local = LocalParser.parse(text, nowMinutes())
         if (local != null) {
-            setStatus("正在执行…")
+            setStatus(if (local is Action.Weather) "正在查天气…" else "正在执行…")
             val result = executor.execute(local)
             setStatus(null)
+            // an answer, not something done: it stays on screen, without the chime
+            if (local is Action.Weather && result.ok) return finishWith(emptyList(), result.message)
             if (!result.fallbackToModel) return finishWith(listOf(result), null)
         }
         // "看看屏幕" / "这段什么意思": the screen, unless the user shared files to talk about

@@ -1,5 +1,7 @@
 package io.github.capsopasme.assistant.action
 
+import io.github.capsopasme.assistant.weather.WeatherWhen
+
 /** Everything the assistant can do on the phone, produced by the local parser or the model's tool calls. */
 sealed interface Action {
     data class OpenApp(val name: String) : Action
@@ -18,6 +20,8 @@ sealed interface Action {
     data class Volume(val percent: Int? = null, val delta: Int? = null) : Action
     data class Brightness(val percent: Int? = null, val delta: Int? = null) : Action
     data class WebSearch(val query: String) : Action
+    /** A question, not something done on the phone; [place] null = the place in the weather settings. */
+    data class Weather(val place: String?, val time: WeatherWhen) : Action
 }
 
 enum class TravelMode { DRIVING, WALKING, TRANSIT, BICYCLING }
