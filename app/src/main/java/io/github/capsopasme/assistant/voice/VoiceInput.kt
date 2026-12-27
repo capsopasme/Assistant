@@ -2,9 +2,11 @@ package io.github.capsopasme.assistant.voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.media.AudioFormat
@@ -96,6 +98,10 @@ object VoiceInput {
         /** the session ended for another reason */
         fun onError(message: String) {}
     }
+
+    /** [Listener.onError]: exact silence for two seconds */
+    const val NO_SOUND = "麦克风没有声音（被通话占用或被系统静音）"
+    private const val MIC_CUT_OFF = "麦克风已断开"
 
     enum class Availability { OK, NOT_INSTALLED, TOO_OLD }
 
@@ -245,7 +251,47 @@ object VoiceInput {
             failSession("无法打开麦克风（可能正被其他应用使用）")
             return false
         }
+        if (MicCutoff.on(context)) watchScreen()
         return true
+    }
+
+    /** the microphone cut-off was just switched on: a dictation in progress ends */
+    fun onMicBlocked() {
+        main.post { if (recorder != null) failSession(MIC_CUT_OFF) }
+    }
+
+    // --- microphone cut-off: nothing records once the screen is off -------------------------------
+
+    /**
+     * The panel closes by itself when the screen goes off, but how soon is up to the system. While
+     * the cut-off is on, this app recording is what holds the microphone open, so it ends at once.
+     * Registered only during such a dictation.
+     */
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            // done talking, the last sentence being recognized: the microphone is closed already
+            if (recorder != null) failSession(MIC_CUT_OFF)
+        }
+    }
+    private var watching = false
+
+    private fun watchScreen() {
+        val ctx = appContext ?: return
+        if (watching) return
+        watching = true
+        ctx.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+    }
+
+    private fun unwatchScreen() {
+        if (!watching) return
+        watching = false
+        runCatching { appContext?.unregisterReceiver(screenOff) }
+    }
+
+    /** the session is over, however it ended */
+    private fun sessionEnded() {
+        unwatchScreen()
+        panelDictationEnded()
     }
 
     /** Stops listening; the sentence being spoken is still recognized and delivered. */
@@ -267,7 +313,7 @@ object VoiceInput {
         enqueue(Message.obtain(null, MSG_CANCEL, id, 0).apply { data = Bundle() })
         sessionId = 0
         listener = null
-        panelDictationEnded()
+        sessionEnded()
     }
 
     private fun failSession(message: String) {
@@ -277,7 +323,7 @@ object VoiceInput {
         if (sessionId != 0) enqueue(Message.obtain(null, MSG_CANCEL, sessionId, 0).apply { data = Bundle() })
         sessionId = 0
         listener = null
-        panelDictationEnded()
+        sessionEnded()
         l?.onError(message)
     }
 
@@ -323,7 +369,7 @@ object VoiceInput {
                 sessionId = 0
                 listener = null
                 val m = d.getString(KEY_MESSAGE).orEmpty()
-                panelDictationEnded()
+                sessionEnded()
                 l.onError(if (m == "not allowed") "离线语音输入拒绝了请求" else m.ifBlank { "识别出错" })
             }
             EVT_DONE -> {
@@ -331,7 +377,7 @@ object VoiceInput {
                 recorder = null
                 sessionId = 0
                 listener = null
-                panelDictationEnded()
+                sessionEnded()
                 l.onDone(d.getBoolean(KEY_AUTO_STOPPED, false))
             }
         }
@@ -555,7 +601,7 @@ object VoiceInput {
                     }
                     // exact zeros for 2 s: the microphone is muted by the privacy toggle or held by a call
                     if (!anySound && silentSamples >= SAMPLE_RATE * 2) {
-                        main.post { if (id == sessionId) failSession("麦克风没有声音（被通话占用或被系统静音）") }
+                        main.post { if (id == sessionId) failSession(NO_SOUND) }
                         running = false
                     }
                 }

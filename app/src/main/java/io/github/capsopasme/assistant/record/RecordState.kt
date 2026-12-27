@@ -46,7 +46,7 @@ object RecordState {
         val micProto: Int,
         /** the user switched the microphone cut-off on */
         val micShield: Boolean,
-        /** off | starting | closed (cut off) | open (let through for a call / input method) | fail */
+        /** off | starting | closed (cut off) | open (let through for a call / dictation) | fail */
         val mic: String,
         /** why it is open: call | voip:<package> | ime:<package> */
         val micWhy: String,
@@ -192,6 +192,8 @@ object RecordState {
                 "com.tencent.mobileqq", "com.tencent.tim" -> "QQ 通话"
                 else -> "网络通话"
             }
+            // this app's own dictation (see voice/MicCutoff)
+            why.startsWith("ime:io.github.capsopasme.assistant") -> "助手听写"
             why.startsWith("ime:") -> "输入法"
             else -> ""
         }

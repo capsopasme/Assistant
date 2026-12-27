@@ -66,14 +66,13 @@ import kotlinx.coroutines.withContext
 import io.github.capsopasme.assistant.llm.LlmClient
 import io.github.capsopasme.assistant.llm.LlmException
 import io.github.capsopasme.assistant.parse.LocalParser
-import io.github.capsopasme.assistant.privacy.PrivacyGuard
-import io.github.capsopasme.assistant.privacy.Shield
 import io.github.capsopasme.assistant.settings.SettingsActivity
 import io.github.capsopasme.assistant.system.ForeignPlayback
 import io.github.capsopasme.assistant.system.KeepAliveService
 import io.github.capsopasme.assistant.system.RootShell
 import io.github.capsopasme.assistant.util.Marks
 import io.github.capsopasme.assistant.util.Prefs
+import io.github.capsopasme.assistant.voice.MicCutoff
 import io.github.capsopasme.assistant.voice.VoiceInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -154,8 +153,10 @@ class PanelController(
     private var extractJob: Job? = null
     /** the screen was looked at during this showing of the panel */
     private var lookedThisTime = false
-    /** "麦克风已断开" was said once in this panel */
-    private var micBlockedShown = false
+    /** why the microphone can't be used during the cut-off: said once per reason in this panel */
+    private var micRefusalShown: MicCutoff.Refusal? = null
+    /** asking whether dictation may start during the cut-off: a second tap must not start it twice */
+    private var micChecking = false
     /** the keyboard is on screen (window insets) */
     private var imeVisible = false
     /** the stored conversations are listed instead of the chat */
@@ -521,15 +522,6 @@ class PanelController(
     /** @param afterRequest called by the request itself as it finishes (its job is still active then) */
     private fun startListening(afterRequest: Boolean = false) {
         if (disposed || historyMode || (!afterRequest && work?.isActive == true)) return
-        // the microphone is cut off (privacy tile): it would only record silence
-        if (PrivacyGuard.wanted(context, Shield.MIC)) {
-            if (!micBlockedShown) {
-                micBlockedShown = true
-                addBubble("麦克风已断开，先打字吧（在控制中心点「麦克风断流」恢复）", error = true)
-            }
-            if (!keyboardMode) switchToKeyboard()
-            return
-        }
         host.scope.launch {
             if (!VoiceInput.hasMicPermission(context) && !host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))) {
                 setStatus(null)
@@ -538,6 +530,7 @@ class PanelController(
                 return@launch
             }
             if (disposed) return@launch
+            if (MicCutoff.on(context) && !mayListen(afterRequest)) return@launch
             if (!retained) { VoiceInput.retain(context); retained = true }
             heard = ""
             heardIsCommand = false
@@ -551,6 +544,34 @@ class PanelController(
                 abandonAudioFocus()
             }
         }
+    }
+
+    /** During the microphone cut-off: only where the module lets us through, never locked. */
+    private suspend fun mayListen(afterRequest: Boolean): Boolean {
+        if (micChecking) return false
+        micChecking = true
+        val refusal = try {
+            MicCutoff.refusal(context)
+        } finally {
+            micChecking = false
+        }
+        // the first check takes a moment: the user may have gone on to something else meanwhile
+        if (disposed) return false
+        if (historyMode || keyboardMode || (!afterRequest && work?.isActive == true)) {
+            if (work?.isActive != true) abandonAudioFocus()
+            return false
+        }
+        if (refusal != null) micRefused(refusal)
+        return refusal == null
+    }
+
+    private fun micRefused(why: MicCutoff.Refusal) {
+        abandonAudioFocus()
+        if (micRefusalShown != why) {
+            micRefusalShown = why
+            addBubble(why.message, error = true)
+        }
+        if (!keyboardMode) switchToKeyboard()
     }
 
     private val voiceListener = object : VoiceInput.Listener {
@@ -615,6 +636,7 @@ class PanelController(
             listeningEnded()
             setStatus(null)
             if (work?.isActive != true) abandonAudioFocus()
+            if (message == VoiceInput.NO_SOUND) MicCutoff.silent(context)?.let { micRefused(it); return }
             addBubble("语音识别：$message", error = true)
         }
     }
@@ -885,7 +907,7 @@ class PanelController(
         }
     }
 
-    private fun locked() = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    private fun locked() = MicCutoff.locked(context)
 
     /** the history button (not on the lock screen: anyone could read it there), "new chat" with a chat */
     private fun updateButtons() {
