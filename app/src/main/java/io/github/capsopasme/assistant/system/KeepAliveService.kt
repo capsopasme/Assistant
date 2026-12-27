@@ -24,8 +24,10 @@ import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.privacy.PrivacyWatch
 import io.github.capsopasme.assistant.record.RecCtl
 import io.github.capsopasme.assistant.settings.SettingsActivity
+import io.github.capsopasme.assistant.util.AppScope
 import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.voice.VoiceInput
+import io.github.capsopasme.assistant.weather.WeatherScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,8 +42,8 @@ import kotlinx.coroutines.launch
  * the assistant through a one-way binder call; to a frozen process that call is only queued, so
  * the press does nothing and the panel pops up later, when the app is next opened. A foreground
  * service is the documented way to stay unfrozen. It does no work at all: no wake lock, no timer,
- * no CPU while idle. Without the notification permission (never requested) its notification is
- * not shown; it only appears in the system's list of active apps.
+ * no CPU while idle. Its notification is not shown (no notification permission, or the channel
+ * switched off, see [hideNotification]); it only appears in the system's list of active apps.
  *
  * It also watches the two settings the power key depends on (voice_interaction_service and
  * long_press_power_key). The system can clear the first one by itself, which unbinds the
@@ -78,7 +80,11 @@ class KeepAliveService : Service() {
     private val chargeEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> ChargeHints.onScreen(context)
+                Intent.ACTION_SCREEN_ON -> {
+                    ChargeHints.onScreen(context)
+                    WeatherScheduler.onScreenOn(context)
+                }
+                Intent.ACTION_SCREEN_OFF -> ChargeHints.onScreen(context)
                 Intent.ACTION_POWER_CONNECTED -> ChargeHints.onPower(context)
                 Intent.ACTION_PACKAGE_REPLACED -> if (intent.data?.schemeSpecificPart == "com.android.systemui") {
                     scope.launch {
@@ -121,6 +127,8 @@ class KeepAliveService : Service() {
                     .onFailure { Log.w(TAG, "privacy reconcile failed", it) }
             }
         }
+        // the weather job and alarm, should the system have dropped them (force stop, app update)
+        scope.launch { runCatching { WeatherScheduler.sync(applicationContext) }.onFailure { Log.w(TAG, "weather schedule failed", it) } }
         // three-finger swipe up: HyperOS' own action for it is switched off while ours is on
         scope.launch { runCatching { GestureSetup.sync(applicationContext) }.onFailure { Log.w(TAG, "gesture setup failed", it) } }
         runCatching {
@@ -199,7 +207,7 @@ class KeepAliveService : Service() {
 
     companion object {
         private const val TAG = "KeepAliveService"
-        private const val CHANNEL = "keep_alive"
+        const val CHANNEL = "keep_alive"
         private const val NOTIFICATION_ID = 1
 
         @Volatile private var instance: KeepAliveService? = null
@@ -207,6 +215,38 @@ class KeepAliveService : Service() {
         /** Adds / removes the microphone type while the assistant is listening. Main thread. */
         fun setMicrophone(on: Boolean) {
             instance?.updateTypes(on)
+        }
+
+        private const val TOOL = "io.github.capsopasme.assistant.root.NotifyTool"
+
+        fun notificationHidden(context: Context): Boolean =
+            context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL)
+                ?.let { it.importance == NotificationManager.IMPORTANCE_NONE } ?: true
+
+        /**
+         * This service's notification stays out of sight only while the app has no notification
+         * permission. Once the weather gets it, the channel is switched off the way the user could
+         * do it in the system settings (an app can't for its own foreground service: the system
+         * raises the channel again). Without root it is left to the user, see the weather settings.
+         */
+        fun hideNotification(context: Context) {
+            val app = context.applicationContext
+            if (!Prefs.get(app).keepAlive) return
+            AppScope.launch(Dispatchers.IO) {
+                // now allowed to be shown: post it once, so the channel is in its final state
+                sync(app)
+                // the first attempt can be undone by the system's one-time raise; it then stays
+                repeat(2) {
+                    delay(1_000)
+                    if (notificationHidden(app) || !RootShell.available()) return@launch
+                    val r = RootShell.run(
+                        "CLASSPATH=${RootShell.q(app.applicationInfo.sourceDir)} /system/bin/app_process /system/bin $TOOL " +
+                            "mute ${app.packageName} ${app.applicationInfo.uid} $CHANNEL", 15_000,
+                    )
+                    if (!r.ok) Log.w(TAG, "keep-alive notification not hidden: ${r.out.take(200)}")
+                    sync(app)
+                }
+            }
         }
 
         /** Starts or stops the service to match the setting. Safe to call from anywhere. */

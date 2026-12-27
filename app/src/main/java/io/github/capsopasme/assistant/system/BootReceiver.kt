@@ -8,6 +8,7 @@ import io.github.capsopasme.assistant.charge.IconSetup
 import io.github.capsopasme.assistant.privacy.PrivacyGuard
 import io.github.capsopasme.assistant.util.AppScope
 import io.github.capsopasme.assistant.util.Prefs
+import io.github.capsopasme.assistant.weather.WeatherScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -24,6 +25,8 @@ class BootReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         // boot is one of the moments a foreground service may be started from the background
         KeepAliveService.sync(app)
+        // alarms don't survive a reboot (and the keep-alive service may be switched off)
+        AppScope.launch(Dispatchers.IO) { runCatching { WeatherScheduler.sync(app) } }
         if (action == Intent.ACTION_BOOT_COMPLETED) {
             // keep ChgCtl's icon.conf current (the process stays: the keep-alive service holds it)
             AppScope.launch(Dispatchers.IO) {

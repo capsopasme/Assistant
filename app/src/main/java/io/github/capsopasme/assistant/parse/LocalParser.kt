@@ -4,6 +4,7 @@ import io.github.capsopasme.assistant.action.Action
 import io.github.capsopasme.assistant.action.MediaCommand
 import io.github.capsopasme.assistant.action.SwitchTarget
 import io.github.capsopasme.assistant.action.TravelMode
+import io.github.capsopasme.assistant.weather.WeatherQuestion
 import java.util.Calendar
 
 /**
@@ -29,6 +30,7 @@ object LocalParser {
             ?: call(t)
             ?: navigate(t)
             ?: search(t)
+            ?: weather(t)
             ?: playMusic(t)
             ?: openApp(t)
     }
@@ -343,6 +345,10 @@ object LocalParser {
         val q = SEARCH_PREFIX.find(t)?.groupValues?.get(1)?.trim() ?: return null
         return if (q.isEmpty()) null else Action.WebSearch(q)
     }
+
+    // --- weather --------------------------------------------------------------------------------
+
+    private fun weather(t: String): Action? = WeatherQuestion.parse(t)?.let { Action.Weather(it.place, it.time) }
 
     // --- apps -----------------------------------------------------------------------------------
 

@@ -35,6 +35,11 @@ object Diagnostics {
         if (io.github.capsopasme.assistant.ocr.OcrEngine.loaded) {
             out.append("OCR 进程：").append(io.github.capsopasme.assistant.ocr.OcrEngine.nativeStats(context)).append('\n')
         }
+        io.github.capsopasme.assistant.weather.WeatherStore.get(context).let { w ->
+            out.append("天气：上次自动刷新 ").append(t(w.lastTick)).append(if (w.halted) "，已停止" else "")
+            w.lastError?.let { out.append("，").append(it) }
+            out.append("；常驻通知").append(if (KeepAliveService.notificationHidden(context)) "已隐藏" else "未隐藏").append('\n')
+        }
         out.append("现在：").append(fmt.format(Date())).append("\n\n")
 
         if (!RootShell.available()) {

@@ -7,6 +7,7 @@ import io.github.capsopasme.assistant.action.TravelMode
 import io.github.capsopasme.assistant.parse.ChineseNumber
 import io.github.capsopasme.assistant.parse.Fuzzy
 import io.github.capsopasme.assistant.parse.LocalParser
+import io.github.capsopasme.assistant.weather.WeatherWhen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -186,7 +187,11 @@ class ParserTest {
         assertEquals(Action.OpenApp("微信"), p("打开微信"))
         assertEquals(Action.OpenApp("哔哩哔哩"), p("打开哔哩哔哩app"))
         assertEquals(Action.OpenApp("设置"), p("帮我打开设置吧"))
-        assertNull(p("今天天气怎么样"))
+        assertEquals(Action.Weather(null, WeatherWhen.Today), p("今天天气怎么样？"))
+        assertEquals(Action.Weather(null, WeatherWhen.Offset(1)), p("请问明天会下雨吗"))
+        assertEquals(Action.OpenApp("天气"), p("打开天气"))
+        assertEquals(Action.WebSearch("天气"), p("搜索天气"))
+        assertNull(p("明天适合爬山吗"))
         assertNull(p("讲个笑话"))
     }
 

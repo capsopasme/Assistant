@@ -60,6 +60,14 @@
             app:title="打开助手" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="天气" app:iconSpaceReserved="false">
+        <Preference
+            app:iconSpaceReserved="false"
+            app:key="weather"
+            app:summary="和风天气：预报、降水提醒、灾害预警"
+            app:title="天气" />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="充电" app:iconSpaceReserved="false">
         <Preference
             app:iconSpaceReserved="false"

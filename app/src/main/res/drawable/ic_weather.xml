@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- sun behind a cloud, 天气 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M5.2,11.6A4.3,4.3 0,1 1,12.6 7.6M8.8,1.8V3M2.9,4.2L3.8,5.1M14.7,4.2L13.8,5.1M0.9,9.9H2.1"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,21.5A4.5,4.5 0,0 1,8.6 12.5A6,6 0,0 1,19.9 13.6A4,4 0,0 1,19.5 21.5Z" />
+</vector>

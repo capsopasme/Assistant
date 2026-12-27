@@ -14,6 +14,8 @@ import io.github.capsopasme.assistant.screen.ScreenContent
 import io.github.capsopasme.assistant.screen.ScreenIntent
 import io.github.capsopasme.assistant.share.Attachment
 import io.github.capsopasme.assistant.util.Prefs
+import io.github.capsopasme.assistant.weather.WeatherRepo
+import io.github.capsopasme.assistant.weather.WeatherWhen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -131,6 +133,16 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
                         add(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", content))
                         continue
                     }
+                    "get_weather" -> {
+                        // data for the model to answer from, not something done on the phone
+                        needsModel = true
+                        onStep("查天气")
+                        val place = runCatching { JSONObject(call.arguments).optString("place") }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                        val a = WeatherRepo.answer(context.applicationContext, place, WeatherWhen.Week, detailed = true)
+                        add(JSONObject().put("role", "tool").put("tool_call_id", call.id)
+                            .put("content", JSONObject().put("ok", a.ok).put("message", a.text).toString()))
+                        continue
+                    }
                 }
                 val result = withContext(Dispatchers.IO) { memoryTool(call) } ?: run {
                     val action = Tools.toAction(call)
@@ -231,6 +243,7 @@ class Agent(private val context: Context, private val executor: ActionExecutor) 
 - 闹钟用 24 小时制；“明早七点”就是 7:00；相对时间（“二十分钟后”）用倒计时。
 - 工具返回失败或给出候选（candidates）时：能确定就重新调用一次，不能确定就简短地问用户。
 - 做不到的事（例如在微信里发消息、点外卖）直接说明做不到，不要假装完成。
+- 天气：问天气、降水、气温、预警，或答案取决于天气（穿什么、要不要带伞、适不适合出门）时调用 get_weather，按返回的数据回答，不要编造；没问到的不用罗列。
 - 屏幕：用户说“这个”“这段”“屏幕上”“这页”“这是什么”等指代他正看着的内容时，如果对话里已经有屏幕截图，就直接看那张截图回答——即使本机没有识别出文字（相机取景、照片、图标都是这样），也不要再调用 read_screen；只有对话里还没有截图，或者用户明确说“再看一下”“刷新”时才调用 read_screen。屏幕内容来自截图和本机文字识别：看不清的就直说，绝不编造屏幕上没有的内容。
 - 用户分享了文件时，文件内容在对话开头，回答以文件内容为准。
 - 记忆：用户明确要你记住某件事时调用 remember（subject 用两三个字概括主题，content 写完整的原话），要你忘掉时调用 forget。不要主动记住用户没要求记的事。下面列出的是用户让你记住的事，相关时直接引用并说是什么时候记的。
@@ -446,6 +459,8 @@ object Tools {
                 .put("percent", int("目标亮度 1-100"))
                 .put("delta", int("相对调整，例如 +15 或 -15"))))
             .put(fn("web_search", "在浏览器里搜索网页（用户想自己看搜索结果时用）", JSONObject().put("query", str("搜索词")), listOf("query")))
+            .put(fn("get_weather", "查询天气：实时、未来 24 小时、7 天预报、短时降水和气象预警", JSONObject()
+                .put("place", str("城市或区县名，例如 杭州、余杭；问当前所在地时省略"))))
             .put(fn("read_screen", "截取并查看用户手机当前屏幕（截图 + 本机识别出的文字）。只有对话里还没有屏幕截图时才调用；对话里已经有截图就直接看那张（没识别出文字也一样，例如相机取景、照片），用户明确说再看一下/刷新时才重新调用", JSONObject()))
             .put(fn("remember", "记住用户明确要求记住的事（长期保存在手机上）", JSONObject()
                 .put("subject", str("两三个字的主题，例如 车位、钥匙、生日"))
@@ -514,5 +529,6 @@ object Tools {
         is Action.Volume -> "调节音量"
         is Action.Brightness -> "调节亮度"
         is Action.WebSearch -> "搜索 ${a.query}"
+        is Action.Weather -> "查天气"
     }
 }

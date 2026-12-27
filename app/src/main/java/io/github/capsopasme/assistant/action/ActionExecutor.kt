@@ -12,6 +12,7 @@ import android.provider.MediaStore
 import io.github.capsopasme.assistant.system.ForeignPlayback
 import io.github.capsopasme.assistant.system.SystemControl
 import io.github.capsopasme.assistant.util.Prefs
+import io.github.capsopasme.assistant.weather.WeatherRepo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -55,6 +56,8 @@ class ActionExecutor(
             is Action.Volume -> system.setVolume(action.percent, action.delta)
             is Action.Brightness -> system.setBrightness(action.percent, action.delta)
             is Action.WebSearch -> webSearch(action.query)
+            is Action.Weather -> WeatherRepo.answer(context.applicationContext, action.place, action.time)
+                .let { ActionResult(it.ok, it.text, fallbackToModel = it.unknownPlace && !fromModel) }
         }
     } catch (e: SecurityException) {
         ActionResult(false, "系统拒绝了这个操作（${e.message?.take(80) ?: "权限不足"}）")
