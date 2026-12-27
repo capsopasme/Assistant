@@ -120,6 +120,7 @@ class RecordParseTest {
         assertEquals("微信通话放行", text("mic=open\nmic_why=voip:com.tencent.mm@999\n"))
         assertEquals("QQ 通话放行", text("mic=open\nmic_why=voip:com.tencent.mobileqq\n"))
         assertEquals("输入法放行", text("mic=open\nmic_why=ime:io.github.capsopasme.audioinput\n"))
+        assertEquals("助手听写放行", text("mic=open\nmic_why=ime:io.github.capsopasme.assistant\n"))
         assertEquals("⚠ 未生效（点一下重试）", text("mic=fail\nmic_warn=x\n"))
         assertEquals("正在断开…", text("mic=starting\n"))
 

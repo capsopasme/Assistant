@@ -54,8 +54,8 @@ object RecCtl {
 
     /**
      * Switches the microphone cut-off. The module mutes the microphone in the audio HAL and keeps
-     * it muted (calls, WeChat / QQ calls and the voice input method are let through by the module
-     * itself); `on` returns once the HAL reports muted, which can take a few seconds the first
+     * it muted (calls, WeChat / QQ calls, the voice input method and this app's dictation are let
+     * through by the module itself); `on` returns once the HAL reports muted, which can take a few seconds the first
      * time (the module starts its framework helper).
      */
     suspend fun mic(on: Boolean): MicReply {
@@ -119,8 +119,28 @@ object RecCtl {
      */
     suspend fun set(key: String, value: String): RootShell.Result {
         require(key.isNotEmpty() && key.all { it.isUpperCase() || it == '_' || it.isDigit() }) { "bad key $key" }
+        if (key == "MIC_IME_APPS") forgetDictation()
         return RootShell.run("$CLI set $key ${RootShell.q(value)}", 10_000)
     }
+
+    /**
+     * The module lets this app's dictation through while the microphone is cut off. Only a yes is
+     * remembered (for this process): a no ends with the module's update, which nothing here sees.
+     */
+    @Volatile var dictationKnownAllowed = false
+        private set
+
+    fun forgetDictation() { dictationKnownAllowed = false }
+
+    /** null = the module can't say (no root, not installed, too old for a cut-off) */
+    suspend fun dictationAllowed(pkg: String): Boolean? {
+        val r = RootShell.run("$CLI get MIC_IME_APPS", 5_000)
+        if (!r.ok) return null
+        return listed(r.out, pkg).also { dictationKnownAllowed = it }
+    }
+
+    internal fun listed(value: String, pkg: String): Boolean =
+        value.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty().split(',').any { it.trim() == pkg }
 
     suspend fun log(lines: Int): String = RootShell.run("$CLI log $lines", 8_000).out
 

@@ -29,13 +29,12 @@ import com.google.android.material.color.MaterialColors
 import io.github.capsopasme.assistant.R
 import io.github.capsopasme.assistant.panel.PanelHost
 import io.github.capsopasme.assistant.parse.LocalParser
-import io.github.capsopasme.assistant.privacy.PrivacyGuard
-import io.github.capsopasme.assistant.privacy.Shield
 import io.github.capsopasme.assistant.system.ForeignPlayback
 import io.github.capsopasme.assistant.system.KeepAliveService
 import io.github.capsopasme.assistant.util.AppScope
 import io.github.capsopasme.assistant.util.Feedback
 import io.github.capsopasme.assistant.util.Prefs
+import io.github.capsopasme.assistant.voice.MicCutoff
 import io.github.capsopasme.assistant.voice.VoiceInput
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -164,11 +163,6 @@ class NoteController(
 
     private fun startListening() {
         if (disposed || done || finishing || starting) return
-        // the microphone is cut off (privacy tile): it stays cut off, only say so
-        if (PrivacyGuard.wanted(context, Shield.MIC)) {
-            typeInstead("麦克风已断开，可以打字记（在控制中心点「麦克风断流」恢复）")
-            return
-        }
         if (VoiceInput.availability(context) != VoiceInput.Availability.OK) {
             typeInstead("「离线语音输入」不可用，可以打字记")
             return
@@ -178,14 +172,22 @@ class NoteController(
         hideKeyboard()
         starting = true
         host.scope.launch {
+            var refusal: MicCutoff.Refusal? = null
             val allowed = try {
-                VoiceInput.hasMicPermission(context) || host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))
+                (VoiceInput.hasMicPermission(context) || host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO))).also {
+                    // during the microphone cut-off: only where the module lets us through, never locked
+                    if (it) refusal = MicCutoff.refusal(context)
+                }
             } finally {
                 starting = false
             }
             if (disposed || done || typing) return@launch
             if (!allowed) {
                 typeInstead("没有麦克风权限，可以打字记")
+                return@launch
+            }
+            refusal?.let {
+                typeInstead(it.message)
                 return@launch
             }
             if (!retained) { VoiceInput.retain(context); retained = true }
@@ -272,7 +274,12 @@ class NoteController(
 
         override fun onError(message: String) {
             listeningEnded()
-            if (finishing) save() else status.text = "语音识别：$message"
+            val refusal = if (message == VoiceInput.NO_SOUND) MicCutoff.silent(context) else null
+            when {
+                finishing -> save()
+                refusal != null -> typeInstead(refusal.message)
+                else -> status.text = "语音识别：$message"
+            }
             abandonUnlessSaved()
         }
     }

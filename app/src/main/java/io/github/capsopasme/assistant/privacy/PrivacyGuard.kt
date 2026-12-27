@@ -41,8 +41,9 @@ enum class Shield(val key: String, val label: String, val tileLabel: String) {
  * - **Microphone**: done by the recctl module (`recctl mic on|off`). HyperOS ignores the system's
  *   microphone privacy toggle, so the module mutes the microphone in the audio HAL and locks the
  *   mute: every app and system component records exact silence, playback is untouched. The module
- *   itself lets phone calls, WeChat / QQ calls and the voice input method through, and pushes its
- *   state ([RecordState]); the tile shows that state.
+ *   itself lets phone calls, WeChat / QQ calls, the voice input method and this app's dictation
+ *   ([io.github.capsopasme.assistant.voice.MicCutoff]) through, and pushes its state
+ *   ([RecordState]); the tile shows that state.
  * - **Cameras**: the camera privacy toggle first (instantly black frames for whoever is using a
  *   camera), then the camera HAL process is stopped, so nothing can drive the sensors at all: the
  *   system then has no cameras. The HAL is only ever stopped while no camera is open (a holder is
@@ -126,8 +127,7 @@ object PrivacyGuard {
      */
     suspend fun set(ctx: Context, s: Shield, block: Boolean): Result {
         val app = ctx.applicationContext
-        // live captions of the microphone can't go on without it
-        if (s == Shield.MIC && block) io.github.capsopasme.assistant.caption.CaptionController.onMicBlocked(app)
+        if (s == Shield.MIC && block) onMicBlocked(app)
         val mine = generation.merge(s, 1, Int::plus)!!
         busy[s] = block
         bump()
@@ -204,15 +204,21 @@ object PrivacyGuard {
         flag(MIC_FLAG, if (block) "1" else null)
         setNote(ctx, Shield.MIC, null)
         return if (block) {
-            val open = r.state?.mic == "open"
+            val why = r.state?.takeIf { it.mic == "open" }?.micWhy.orEmpty()
             Result(
                 true,
-                "麦克风已断开：在音频硬件层静音，系统组件也收不到声音；电话、微信/QQ 通话和语音输入法会自动放行" +
-                    if (open) "（当前${RecordState.micWhyText(r.state?.micWhy.orEmpty())}中，挂断后断开）" else "",
+                "麦克风已断开：在音频硬件层静音，系统组件也收不到声音；电话、微信/QQ 通话、语音输入法和助手听写会自动放行" +
+                    if (why.isEmpty()) "" else "（当前${RecordState.micWhyText(why)}中，${if (why.startsWith("ime:")) "结束" else "挂断"}后断开）",
             )
         } else {
             Result(true, "麦克风已恢复")
         }
+    }
+
+    /** switched on: whatever is using the microphone right now ends, dictation can be started again */
+    private fun onMicBlocked(ctx: Context) {
+        io.github.capsopasme.assistant.caption.CaptionController.onMicBlocked(ctx)
+        io.github.capsopasme.assistant.voice.VoiceInput.onMicBlocked()
     }
 
     @Volatile private var micSetAt = -60_000L
@@ -248,7 +254,7 @@ object PrivacyGuard {
             AppScope.launch {
                 runCatching { mutex.withLock { flag(MIC_FLAG, if (s.micShield) "1" else null); syncBootScript(app) } }
             }
-            if (s.micShield) io.github.capsopasme.assistant.caption.CaptionController.onMicBlocked(app)
+            if (s.micShield) onMicBlocked(app)
         }
         bump()
     }
