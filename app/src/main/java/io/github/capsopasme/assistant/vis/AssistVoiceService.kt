@@ -53,6 +53,7 @@ class AssistVoiceService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         instance = this
+        readyAt = SystemClock.elapsedRealtime()
         // never collect the screen's view tree or a screenshot when invoked
         disabledShowContext = VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
         KeepAliveService.sync(this)
@@ -84,6 +85,10 @@ class AssistVoiceService : VoiceInteractionService() {
 
         /** the bound service (the system binds it while we're the assistant); shows OCR sessions */
         @Volatile var instance: AssistVoiceService? = null
+            private set
+
+        /** when the system connected the service last (elapsedRealtime) */
+        @Volatile var readyAt = 0L
             private set
     }
 }
@@ -139,6 +144,7 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         }
         active = this
         shownAt = SystemClock.elapsedRealtime()
+        lastShownAt = shownAt
         val mode = args?.getString(OcrLauncher.EXTRA_MODE)
         val ocrMode = mode == OcrLauncher.MODE_OCR
         val shotMode = mode == MaskedShot.MODE_SHOT
@@ -319,6 +325,10 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
     companion object {
         /** the session on screen right now, if any */
         @Volatile var active: AssistSession? = null
+            private set
+
+        /** the last time the system opened a session window (elapsedRealtime) */
+        @Volatile var lastShownAt = 0L
             private set
 
         /** [s] turned out not to be on screen any more */

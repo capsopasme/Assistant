@@ -1,6 +1,8 @@
 package io.github.capsopasme.assistant.system
 
 import android.content.Context
+import android.os.Process
+import android.os.SystemClock
 import io.github.capsopasme.assistant.BuildConfig
 import io.github.capsopasme.assistant.util.Marks
 import io.github.capsopasme.assistant.vis.AssistVoiceService
@@ -24,8 +26,9 @@ object Diagnostics {
         out.append("助手 ").append(BuildConfig.VERSION_NAME).append('\n')
         out.append("最近一次收到长按：").append(t(Marks.read(context, Marks.SHOW)))
             .append("；面板显示：").append(t(Marks.read(context, Marks.PANEL))).append('\n')
-        out.append("最近一次手势线手势：").append(t(Marks.read(context, Marks.GESTURE)))
-            .append(' ').append(Marks.readText(context, Marks.GESTURE)).append('\n')
+        out.append("最近收到的手势线手势（新的在前）：")
+        Marks.readText(context, Marks.GESTURE).let { if (it.isEmpty()) out.append("从未\n") else out.append("\n  ").append(it.replace("\n", "\n  ")).append('\n') }
+        out.append("进程启动：").append(t(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()))).append('\n')
         out.append("助手服务：").append(if (AssistVoiceService.instance != null) "已连接" else "✗ 没有连接").append('\n')
         out.append("上次自动修复：").append(t(Marks.read(context, Marks.REPAIR)))
             .append(' ').append(Marks.readText(context, Marks.REPAIR)).append('\n')
