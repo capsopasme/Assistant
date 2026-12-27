@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 霾、沙尘 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path android:pathData="M10,14H26M32,14H38M8,21H15M21,21H40M10,28H30M36,28H39M14,35H20M26,35H36" android:strokeColor="?attr/wxDust" android:strokeWidth="2.8" android:strokeLineCap="round" />
+</vector>

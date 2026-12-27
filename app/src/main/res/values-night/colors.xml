@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="wx_sun">#FFFFC24B</color>
+    <color name="wx_moon">#FFC9D2FF</color>
+    <color name="wx_cloud">#FFD5DEE8</color>
+    <color name="wx_cloud_dark">#FF9AABBD</color>
+    <color name="wx_rain">#FF7DBBFF</color>
+    <color name="wx_snow">#FFE3F1FF</color>
+    <color name="wx_fog">#FFB9C5D1</color>
+    <color name="wx_dust">#FFD9B981</color>
+    <color name="chart_warm">#FFE76624</color>
+    <color name="chart_cool">#FF338CED</color>
+    <color name="chart_rain">#FF00A888</color>
+    <!-- the four levels of an official warning; always with the icon and its title -->
+    <color name="alert_blue">#FF3E7DDB</color>
+    <color name="alert_yellow">#FFF2C40F</color>
+    <color name="alert_orange">#FFD0651C</color>
+    <color name="alert_red">#FFD23B3D</color>
+</resources>

@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- the translation model download keeps the CPU awake while it runs (released when done) -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- the tick after a command when the panel is gone already (Feedback's fallback) -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- granted by the setup: exempts the panel from background-start limits -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- weather notifications: asked for when the first one is switched on -->
@@ -294,12 +296,14 @@
             android:label="对话历史"
             android:theme="@style/Theme.Assistant.Settings" />
 
-        <!-- the forecast; opened by the weather notifications and from the settings -->
+        <!-- the forecast; opened by "打开天气", the weather notifications and from the settings. A task
+             of its own: back from it leads to where the user was, not into the settings -->
         <activity
             android:name=".weather.WeatherActivity"
             android:exported="false"
             android:label="@string/weather_title"
             android:launchMode="singleTop"
+            android:taskAffinity="io.github.capsopasme.assistant.weather"
             android:theme="@style/Theme.Assistant.Settings" />
 
         <activity

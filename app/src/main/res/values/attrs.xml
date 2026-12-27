@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the parts of the weather icons, so the same icons work on a card and on the coloured header -->
+    <attr name="wxSun" format="color" />
+    <attr name="wxMoon" format="color" />
+    <attr name="wxCloud" format="color" />
+    <attr name="wxCloudDark" format="color" />
+    <attr name="wxRain" format="color" />
+    <attr name="wxSnow" format="color" />
+    <attr name="wxFog" format="color" />
+    <attr name="wxDust" format="color" />
+</resources>

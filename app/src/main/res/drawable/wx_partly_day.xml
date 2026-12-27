@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 多云 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <group >
+        <path android:pathData="M23.8,17a7.2,7.2 0,1 0,14.4 0a7.2,7.2 0,1 0,-14.4 0Z" android:fillColor="?attr/wxSun" />
+        <path android:pathData="M41.80,17.00L45.20,17.00M38.64,24.64L41.04,27.04M31.00,27.80L31.00,31.20M23.36,24.64L20.96,27.04M20.20,17.00L16.80,17.00M23.36,9.36L20.96,6.96M31.00,6.20L31.00,2.80M38.64,9.36L41.04,6.96" android:strokeColor="?attr/wxSun" android:strokeWidth="2.3" android:strokeLineCap="round" />
+    </group>
+    <group android:scaleX="0.82" android:scaleY="0.82" android:translateX="1.5" android:translateY="10">
+        <path android:pathData="M14,36A9,9 0,0 1,13.2 18.04A11.5,11.5 0,0 1,35.2 19.6A8.3,8.3 0,0 1,34.5 36Z" android:fillColor="?attr/wxCloud" />
+    </group>
+</vector>

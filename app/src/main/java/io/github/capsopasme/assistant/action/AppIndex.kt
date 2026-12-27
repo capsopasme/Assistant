@@ -68,7 +68,6 @@ object AppIndex {
         "便签" to listOf("com.streetwriters.notesnook", "com.miui.notes"),
         "录音" to listOf("org.fossify.voicerecorder", "com.android.soundrecorder"),
         "录音机" to listOf("org.fossify.voicerecorder", "com.android.soundrecorder"),
-        "天气" to listOf("org.breezyweather", "com.miui.weather2"),
         "b站" to listOf("com.example.piliplus", "tv.danmaku.bili"),
         "哔哩哔哩" to listOf("com.example.piliplus", "tv.danmaku.bili"),
         "bilibili" to listOf("com.example.piliplus", "tv.danmaku.bili"),
@@ -154,6 +153,9 @@ object AppIndex {
             val i = line.indexOfAny(charArrayOf('=', '＝'))
             if (i <= 0) null else Fuzzy.normalize(line.substring(0, i)) to line.substring(i + 1).trim()
         }.filter { it.first.isNotEmpty() && it.second.isNotEmpty() }.toMap()
+
+    /** what the user calls [spoken] in the settings, if anything */
+    fun hasUserAlias(spoken: String, userAliasText: String) = Fuzzy.normalize(spoken) in userAliases(userAliasText)
 
     fun find(context: Context, spoken: String, userAliasText: String, threshold: Double): Found {
         val all = apps(context)

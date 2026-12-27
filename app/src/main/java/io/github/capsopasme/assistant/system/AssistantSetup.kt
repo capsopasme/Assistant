@@ -6,11 +6,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import io.github.capsopasme.assistant.util.Marks
 import io.github.capsopasme.assistant.vis.AssistVoiceService
 import io.github.capsopasme.assistant.vis.StubRecognitionService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -179,6 +181,43 @@ object AssistantSetup {
         Marks.writeText(context, Marks.REPAIR, listOf(reason, what).filter { it.isNotEmpty() }.joinToString("："))
         apply(context)
         return true
+    }
+
+    @Volatile private var lastRebind = 0L
+
+    /** Waits for the system to connect [AssistVoiceService] (it does so by itself after a start or an update). */
+    suspend fun awaitBound(timeoutMs: Long): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (AssistVoiceService.instance == null) {
+            if (SystemClock.elapsedRealtime() >= end) return false
+            delay(100)
+        }
+        return true
+    }
+
+    /**
+     * All settings can be right and the service still not connected (an app update is the usual
+     * moment): the power key and the gestures then do nothing, and [ensure] sees nothing to repair.
+     * Taking the setting away for a moment makes the system connect again. At most once a minute.
+     * @return connected now
+     */
+    suspend fun rebind(context: Context, reason: String): Boolean = ensureLock.withLock {
+        if (AssistVoiceService.instance != null) return@withLock true
+        // the setting itself may be what is wrong
+        if (ensureLocked(context, reason) && awaitBound(3_000)) return@withLock true
+        val now = SystemClock.elapsedRealtime()
+        if (lastRebind != 0L && now - lastRebind < 60_000) return@withLock awaitBound(1_000)
+        lastRebind = now
+        Log.i(TAG, "assistant service not connected ($reason): connecting again")
+        val vis = visFull(context)
+        // the pause: the system reads the setting on a handler, two quick writes would look like none
+        val r = RootShell.run(
+            "settings put secure voice_interaction_service '' ; sleep 0.4; settings put secure voice_interaction_service $vis", 5_000,
+        )
+        if (!r.ok) return@withLock false
+        Marks.write(context, Marks.REPAIR)
+        Marks.writeText(context, Marks.REPAIR, "$reason：助手服务没有连上，已重连")
+        awaitBound(3_000)
     }
 
     private const val TAG = "AssistantSetup"
