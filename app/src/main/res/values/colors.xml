@@ -1,4 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="launcher_background">#FF3A5BD9</color>
+
+    <!-- weather: the icons (wx_*) and the curves; the dark steps are in values-night -->
+    <color name="wx_sun">#FFF2A100</color>
+    <color name="wx_moon">#FF6F7FC8</color>
+    <color name="wx_cloud">#FFA3B4C6</color>
+    <color name="wx_cloud_dark">#FF74879B</color>
+    <color name="wx_rain">#FF2F7FD6</color>
+    <color name="wx_snow">#FF6FA9DC</color>
+    <color name="wx_fog">#FF8C9BAA</color>
+    <color name="wx_dust">#FFB08D57</color>
+    <color name="chart_warm">#FFF47230</color>
+    <color name="chart_cool">#FF257DE0</color>
+    <color name="chart_rain">#FF00B894</color>
+    <!-- the four levels of an official warning; always with the icon and its title -->
+    <color name="alert_blue">#FF2F6FD0</color>
+    <color name="alert_yellow">#FFF7C600</color>
+    <color name="alert_orange">#FFC85A10</color>
+    <color name="alert_red">#FFC6282B</color>
 </resources>

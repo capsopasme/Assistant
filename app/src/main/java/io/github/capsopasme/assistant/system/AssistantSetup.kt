@@ -6,11 +6,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import io.github.capsopasme.assistant.util.AppScope
 import io.github.capsopasme.assistant.util.Marks
+import io.github.capsopasme.assistant.util.Prefs
 import io.github.capsopasme.assistant.vis.AssistVoiceService
 import io.github.capsopasme.assistant.vis.StubRecognitionService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -179,6 +185,56 @@ object AssistantSetup {
         Marks.writeText(context, Marks.REPAIR, listOf(reason, what).filter { it.isNotEmpty() }.joinToString("："))
         apply(context)
         return true
+    }
+
+    @Volatile private var lastRebind = 0L
+
+    /**
+     * Waits for the system to connect [AssistVoiceService] (it does so by itself after a start or an
+     * update). [since]: only a connection made after that moment counts.
+     */
+    suspend fun awaitBound(timeoutMs: Long, since: Long = 0L): Boolean {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        while (AssistVoiceService.instance == null || AssistVoiceService.readyAt < since) {
+            if (SystemClock.elapsedRealtime() >= end) return false
+            delay(50)
+        }
+        return true
+    }
+
+    /**
+     * Makes the system connect the assistant service again. All settings can be right and the
+     * service still not connected (after an app update or a cold start): the power key and the
+     * gestures then do nothing, and [ensure] sees nothing to repair. A force stop clears the setting
+     * as well. Taking the setting away for a moment and writing it back covers both and takes about
+     * a second; whatever else is off is repaired afterwards. At most once a minute.
+     * @param force also when this process believes it is connected
+     * @return connected now
+     */
+    suspend fun rebind(context: Context, reason: String, force: Boolean = false): Boolean {
+        val connected = ensureLock.withLock {
+            if (AssistVoiceService.instance != null && !force) return true
+            val now = SystemClock.elapsedRealtime()
+            if (lastRebind != 0L && now - lastRebind < 60_000) return@withLock !force && awaitBound(1_000)
+            // the user looks after the setting himself and has chosen another assistant: leave it
+            if (!Prefs.get(context).keepAssistant && !(refreshHidden() && status(context).interactionService)) return@withLock false
+            lastRebind = now
+            Log.i(TAG, "assistant service not connected ($reason): connecting again")
+            val vis = visFull(context)
+            // the pause: the system reads the setting on a handler, two quick writes would look like
+            // none. The write back comes in any case: the setting must never be left empty
+            val r = RootShell.run(
+                "settings put secure voice_interaction_service '' ; sleep 0.4; " +
+                    "settings put secure voice_interaction_service $vis && settings put secure assistant $vis", 6_000,
+            )
+            val ok = r.ok && awaitBound(3_000, since = now)
+            Marks.write(context, Marks.REPAIR)
+            Marks.writeText(context, Marks.REPAIR, "$reason：重连助手服务，${if (ok) "已连上" else "没有连上"}")
+            ok
+        }
+        // the role, the power key…: a force stop takes more than the connection
+        if (Prefs.get(context).keepAssistant) AppScope.launch(Dispatchers.IO) { runCatching { ensure(context, reason) } }
+        return connected
     }
 
     private const val TAG = "AssistantSetup"

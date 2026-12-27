@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 晴（夜） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <group android:translateX="1" android:translateY="2">
+        <path android:pathData="M33.5,28.6A14,14 0,1 1,20.6 9.9A11.2,11.2 0,0 0,33.5 28.6Z" android:fillColor="?attr/wxMoon" />
+    </group>
+</vector>

@@ -1,6 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Assistant" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar" />
+    <style name="Theme.Assistant" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+        <item name="wxSun">@color/wx_sun</item>
+        <item name="wxMoon">@color/wx_moon</item>
+        <item name="wxCloud">@color/wx_cloud</item>
+        <item name="wxCloudDark">@color/wx_cloud_dark</item>
+        <item name="wxRain">@color/wx_rain</item>
+        <item name="wxSnow">@color/wx_snow</item>
+        <item name="wxFog">@color/wx_fog</item>
+        <item name="wxDust">@color/wx_dust</item>
+    </style>
+
+    <!-- weather icons on the header, which is dark in either mode -->
+    <style name="ThemeOverlay.Assistant.WeatherHeader" parent="">
+        <item name="wxSun">#FFFFC24B</item>
+        <item name="wxMoon">#FFE2E7FF</item>
+        <item name="wxCloud">#FFEEF3F8</item>
+        <item name="wxCloudDark">#FFB9C6D3</item>
+        <item name="wxRain">#FF9CCBFF</item>
+        <item name="wxSnow">#FFFFFFFF</item>
+        <item name="wxFog">#FFD5DEE7</item>
+        <item name="wxDust">#FFEBD3A2</item>
+    </style>
 
     <style name="Theme.Assistant.Settings">
         <item name="android:statusBarColor">@android:color/transparent</item>

@@ -58,7 +58,7 @@ object WeatherRepo {
                 val s = store.read(p, place.at) ?: return@filter true
                 val age = now - s.at
                 // age < 0: the clock was set back
-                age < 0 || age >= maxAge(p) || (p == Product.DAILY && WeatherParse.days(s.body).none { it.date == LocalDate.now() })
+                age < 0 || age >= maxAge(p) || (p == Product.DAILY && WeatherParse.days(s.body).none { it.date >= LocalDate.now() })
             }
             // offline: use what is fresh enough, else say so at once instead of waiting for a timeout
             if (!online(ctx)) {

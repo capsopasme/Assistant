@@ -34,6 +34,11 @@ class BootReceiver : BroadcastReceiver() {
                 IconSetup.refreshIfSetUp(app, "开机")
             }
         }
+        // right settings are not enough: see that the system really connected the assistant service
+        if (Prefs.get(app).keepAssistant) AppScope.launch(Dispatchers.IO) {
+            delay(if (action == Intent.ACTION_BOOT_COMPLETED) 40_000 else 12_000)
+            if (!AssistantSetup.awaitBound(5_000)) AssistantSetup.rebind(app, if (action == Intent.ACTION_BOOT_COMPLETED) "开机" else "应用更新")
+        }
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {

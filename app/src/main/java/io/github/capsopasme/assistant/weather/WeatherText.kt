@@ -3,6 +3,7 @@ package io.github.capsopasme.assistant.weather
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -13,6 +14,9 @@ object WeatherText {
     private val HM = DateTimeFormatter.ofPattern("H:mm", Locale.US)
 
     fun clock(ms: Long, zone: ZoneId = ZoneId.systemDefault()): String = HM.format(Instant.ofEpochMilli(ms).atZone(zone))
+
+    /** in the time of the place itself */
+    fun clock(t: OffsetDateTime): String = HM.format(t)
 
     fun weekday(d: DayOfWeek) = "周" + "一二三四五六日"[d.value - 1]
 
@@ -112,6 +116,11 @@ object WeatherText {
         n.humidity?.let { append("，湿度 $it%") }
         if (n.wind.isNotEmpty()) append("，${n.wind}")
     }
+
+    fun uvLevel(uv: Int): String = when (uv) { in Int.MIN_VALUE..2 -> "弱"; in 3..5 -> "中等"; in 6..7 -> "强"; in 8..10 -> "很强"; else -> "极强" }
+
+    /** "2.4", "30" */
+    fun number(v: Double): String = if (v >= 10 || v == Math.rint(v)) v.roundToInt().toString() else String.format(Locale.US, "%.1f", v)
 
     fun alertTitle(a: Alert): String = a.headline.ifEmpty { a.event.ifEmpty { "气象预警" } }
 

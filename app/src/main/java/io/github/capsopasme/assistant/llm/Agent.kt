@@ -427,7 +427,7 @@ object Tools {
 
     val specs: JSONArray by lazy {
         JSONArray()
-            .put(fn("open_app", "打开手机上的应用", JSONObject().put("name", str("应用名，例如 微信、设置、相机")), listOf("name")))
+            .put(fn("open_app", "打开手机上的应用；天气页面用 天气", JSONObject().put("name", str("应用名，例如 微信、设置、相机、天气")), listOf("name")))
             .put(fn("set_alarm", "设置闹钟", JSONObject()
                 .put("hour", int("0-23，24 小时制"))
                 .put("minute", int("0-59"))

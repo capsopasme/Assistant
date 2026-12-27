@@ -17,6 +17,7 @@ import io.github.capsopasme.assistant.panel.PermissionActivity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.os.Bundle
+import android.os.SystemClock
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
@@ -52,6 +53,7 @@ class AssistVoiceService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         instance = this
+        readyAt = SystemClock.elapsedRealtime()
         // never collect the screen's view tree or a screenshot when invoked
         disabledShowContext = VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
         KeepAliveService.sync(this)
@@ -84,6 +86,10 @@ class AssistVoiceService : VoiceInteractionService() {
         /** the bound service (the system binds it while we're the assistant); shows OCR sessions */
         @Volatile var instance: AssistVoiceService? = null
             private set
+
+        /** when the system connected the service last (elapsedRealtime) */
+        @Volatile var readyAt = 0L
+            private set
     }
 }
 
@@ -110,6 +116,18 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
     /** What the window shows is decided per show: the panel (power key), OCR or an idea note (gestures). */
     override fun onCreateContentView(): View = FrameLayout(context).also { root = it }
 
+    private var shownAt = 0L
+
+    /**
+     * Really there, not only shown once: a gesture is ignored while this holds, so it must not
+     * outlive the window. The window takes a moment to appear after [onShow].
+     */
+    val onScreen: Boolean
+        get() = !closing && (
+            SystemClock.elapsedRealtime() - shownAt < 1_500 ||
+                window?.window?.decorView?.let { it.isAttachedToWindow && it.windowVisibility == View.VISIBLE } == true
+            )
+
     /** the panel is showing (not OCR) */
     val showsPanel: Boolean get() = panel != null && !closing
 
@@ -118,7 +136,15 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        if (closing) {
+            // asked for again while the previous close was still on its way to the system: this
+            // session is taken down already, only its end is missing
+            runCatching { finish() }
+            return
+        }
         active = this
+        shownAt = SystemClock.elapsedRealtime()
+        lastShownAt = shownAt
         val mode = args?.getString(OcrLauncher.EXTRA_MODE)
         val ocrMode = mode == OcrLauncher.MODE_OCR
         val shotMode = mode == MaskedShot.MODE_SHOT
@@ -300,6 +326,13 @@ class AssistSession(service: AssistSessionService) : VoiceInteractionSession(ser
         /** the session on screen right now, if any */
         @Volatile var active: AssistSession? = null
             private set
+
+        /** the last time the system opened a session window (elapsedRealtime) */
+        @Volatile var lastShownAt = 0L
+            private set
+
+        /** [s] turned out not to be on screen any more */
+        fun forget(s: AssistSession) { if (active === s) active = null }
     }
 }
 

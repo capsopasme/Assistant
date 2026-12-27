@@ -348,7 +348,12 @@ object LocalParser {
 
     // --- weather --------------------------------------------------------------------------------
 
-    private fun weather(t: String): Action? = WeatherQuestion.parse(t)?.let { Action.Weather(it.place, it.time) }
+    /** "看看天气" is a question; asking for the page, its details or curves opens it */
+    private val WEATHER_PAGE = Regex("^(?:查看|显示|看一下|看下|看看|看)?(?:一下)?天气(?:预报)?的?(?:详情|详细|页面|界面|曲线|趋势|图表)(?:图)?$|^(?:查看|显示)(?:一下)?天气(?:预报)?$")
+
+    private fun weather(t: String): Action? =
+        if (WEATHER_PAGE.matches(t)) Action.OpenApp("天气")
+        else WeatherQuestion.parse(t)?.let { Action.Weather(it.place, it.time) }
 
     // --- apps -----------------------------------------------------------------------------------
 

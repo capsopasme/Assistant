@@ -12,10 +12,18 @@ import android.provider.MediaStore
 import io.github.capsopasme.assistant.system.ForeignPlayback
 import io.github.capsopasme.assistant.system.SystemControl
 import io.github.capsopasme.assistant.util.Prefs
+import io.github.capsopasme.assistant.weather.WeatherActivity
 import io.github.capsopasme.assistant.weather.WeatherRepo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+
+/** Spoken names of the assistant's own screens. */
+object OwnPages {
+    private val WEATHER = Regex("(?:我的|助手的?|你的|和风)?天气(?:预报|情况|状况)?(?:的?(?:详情|详细|页面|页|界面|应用|软件|app|程序|曲线|趋势|图表))*")
+
+    fun isWeather(name: String): Boolean = WEATHER.matches(name.trim().lowercase().replace(Regex("[\\s，。！？]+"), ""))
+}
 
 /** Asks the user for runtime permissions on behalf of an action; implemented by the panel. */
 fun interface PermissionGate {
@@ -81,6 +89,10 @@ class ActionExecutor(
     // --- apps -----------------------------------------------------------------------------------
 
     private suspend fun openApp(name: String, fromModel: Boolean): ActionResult {
+        // the assistant's own weather page, not a weather app (unless the user gave the name to one)
+        if (OwnPages.isWeather(name) && !AppIndex.hasUserAlias(name, prefs.aliases)) {
+            return start(Intent(context, WeatherActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), "已打开天气")
+        }
         val found = withContext(Dispatchers.Default) {
             AppIndex.find(context, name, prefs.aliases, if (fromModel) 0.72 else 0.8)
         }
