@@ -42,7 +42,7 @@ enum class SwitchTarget(val label: String, val toolName: String) {
     LOCATION("定位", "location"),
     AUTO_ROTATE("自动旋转", "auto_rotate"),
     NFC("NFC", "nfc"),
-    /** MineReality VPN（capsopasme/MineReality） */
+    /** MineReal VPN */
     VPN("VPN", "vpn"),
     /** the microphone shield (on = the microphone is usable, off = cut off; see PrivacyGuard) */
     MICROPHONE("麦克风", "microphone"),
