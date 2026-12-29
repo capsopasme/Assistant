@@ -108,7 +108,7 @@ class SystemControl(private val context: Context) {
             if (!r.ok) return ActionResult(false, r.message)
             if (wanted == null) return ActionResult(true, r.message)
         }
-        // MineReality answers with its real state itself, no polling here
+        // MineReal answers with its real state itself, no polling here
         if (target == SwitchTarget.VPN) return MineVpn.set(context, wanted)
         if (target == SwitchTarget.NFC && NfcAdapter.getDefaultAdapter(context) == null) return ActionResult(false, "这台手机没有 NFC")
 
@@ -181,7 +181,7 @@ class SystemControl(private val context: Context) {
             SwitchTarget.DARK_MODE, SwitchTarget.EYE_CARE, SwitchTarget.AUTO_ROTATE -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
             SwitchTarget.DND -> Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS)
             SwitchTarget.FLASHLIGHT -> return ActionResult(false, "无法控制手电筒")
-            SwitchTarget.VPN -> return ActionResult(false, "需要 root 权限才能控制 MineReality")
+            SwitchTarget.VPN -> return ActionResult(false, "需要 root 权限才能控制 MineReal")
             SwitchTarget.MICROPHONE, SwitchTarget.CAMERA, SwitchTarget.CAPTION -> return ActionResult(false, "需要 root 权限")
         }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val opened = runCatching { context.startActivity(page) }.isSuccess

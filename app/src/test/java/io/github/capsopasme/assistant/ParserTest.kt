@@ -116,7 +116,7 @@ class ParserTest {
         assertEquals(Action.Switch(SwitchTarget.VPN, true), p("开一下代理"))
         assertEquals(Action.Switch(SwitchTarget.VPN, false), p("把梯子关了"))
         assertEquals(Action.Switch(SwitchTarget.VPN, false), p("关闭科学上网"))
-        assertEquals(Action.OpenApp("minereality"), p("打开 MineReality"))
+        assertEquals(Action.OpenApp("minereal"), p("打开 MineReal"))
         assertNull(p("代理是什么"))
         assertNull(p("流量还剩多少"))
         assertNull(p("打开蓝牙然后放首歌"))
